@@ -23,6 +23,7 @@ function hasVisibleText(value: string): boolean {
   styleUrl: './footer.scss',
 })
 export class Footer implements OnDestroy {
+  readonly currentYear = new Date().getFullYear();
   private readonly fb = inject(FormBuilder);
   private readonly document = inject(DOCUMENT);
   private readonly platformId = inject(PLATFORM_ID);

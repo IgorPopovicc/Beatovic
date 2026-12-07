@@ -33,6 +33,7 @@ import { isTurnstileVerificationError } from '../../core/security/turnstile.inte
 import { ProductImageComponent } from '../../shared/ui/product-image/product-image';
 import { CartQuoteService } from '../../core/cart/cart-quote.service';
 import { BackButtonComponent } from '../../shared/ui/back-button/back-button';
+import { cartItemsLabel } from '../../shared/utils/plural';
 
 const PHONE_REGEX = /^\+?[0-9][0-9\s/-]{5,19}$/;
 const POSTAL_CODE_REGEX = /^\d{5}$/;
@@ -80,6 +81,7 @@ export class CheckoutComponent implements OnDestroy {
   readonly items = this.cart.items;
   readonly subtotal = this.cart.subtotal;
   readonly count = this.cart.itemsCount;
+  readonly itemsLabel = computed(() => cartItemsLabel(this.count()));
 
   readonly submitting = signal(false);
   readonly errorMsg = signal<string | null>(null);

@@ -1,10 +1,11 @@
-import { CommonModule, isPlatformBrowser } from '@angular/common';
+import { CommonModule, DOCUMENT, isPlatformBrowser } from '@angular/common';
 import { HttpErrorResponse } from '@angular/common/http';
 import { Component, OnInit, PLATFORM_ID, computed, effect, inject, signal } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
 
 import { CustomerEmailActionsApiService } from '../../core/api/customer-email-actions-api.service';
 import { SeoService } from '../../core/seo/seo.service';
+import { runtimeApiUrl } from '../../core/config/runtime-config.service';
 import { StatusPageComponent, StatusTone } from '../../shared/ui/status-page/status-page';
 
 type NewsletterState = 'loading' | 'success' | 'invalid';
@@ -36,6 +37,7 @@ export class NewsletterUnsubscribePageComponent implements OnInit {
   private readonly emailActionsApi = inject(CustomerEmailActionsApiService);
   private readonly seo = inject(SeoService);
   private readonly platformId = inject(PLATFORM_ID);
+  private readonly document = inject(DOCUMENT);
 
   readonly state = signal<NewsletterState>('loading');
   readonly details = signal<string | null>(null);
@@ -137,16 +139,12 @@ export class NewsletterUnsubscribePageComponent implements OnInit {
     this.state.set('loading');
     this.details.set(null);
 
-    this.emailActionsApi.unsubscribeNewsletter(token).subscribe({
-      next: (message) => {
-        this.state.set('success');
-        const clean = this.normalizeMessage(message);
-        this.details.set(clean || null);
-      },
-      error: (err: unknown) => {
-        this.handleUnsubscribeError(err);
-      },
-    });
+    // The API answers this link with a redirect to the storefront result page. A fetch cannot
+    // follow that cross-origin redirect (CORS blocks it), so the unsubscribe succeeded on the
+    // server while this page reported a failure. Hand the browser to the API instead.
+    this.document.location.replace(
+      runtimeApiUrl(`/newsletter/unsubscribe/${encodeURIComponent(token)}`),
+    );
   }
 
   private handleUnsubscribeError(err: unknown): void {

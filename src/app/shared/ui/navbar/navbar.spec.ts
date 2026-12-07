@@ -20,7 +20,12 @@ describe('Navbar', () => {
       'getCategoryValues',
       'getCategoryChildren',
       'getCategoryValuesByName',
+      'getAttributeIdByName',
+      'getAttributeValues',
     ]);
+    // Gender is the POL variant attribute; categories only resolve KATEGORIJA.
+    catalogApi.getAttributeIdByName.and.callFake((name) => of(name === 'POL' ? 'pol-id' : null));
+    catalogApi.getAttributeValues.and.callFake((id) => catalogApi.getCategoryValues(id));
     catalogApi.getCategoryValuesByName.and.callFake((name) =>
       of({
         categoryId: name === 'SPORT' ? 'sport-runtime-id' : 'brand-runtime-id',
@@ -30,7 +35,7 @@ describe('Navbar', () => {
       }),
     );
     catalogApi.getCategoryIdByName.and.callFake((name) =>
-      of(name === 'POL' ? 'pol-id' : name === 'KATEGORIJA' ? 'category-id' : null),
+      of(name === 'KATEGORIJA' ? 'category-id' : null),
     );
     catalogApi.getCategoryValues.and.callFake((id) =>
       id === 'pol-id'
@@ -236,7 +241,7 @@ describe('Navbar', () => {
     expect(categoryVisibility.getVisibleChildren).toHaveBeenCalledOnceWith({
       categoryId: 'category-id',
       parentCategoryValueId: 'category-runtime-id',
-      genderCategoryId: 'pol-id',
+      genderAttributeId: 'pol-id',
       genderValueId: 'men-runtime-id',
     });
     expect(component.activeChildren()[0].descendants).toEqual([
@@ -282,7 +287,7 @@ describe('Navbar', () => {
     expect(categoryVisibility.getVisibleChildren).toHaveBeenCalledOnceWith({
       categoryId: 'category-id',
       parentCategoryValueId: 'toys-runtime-id',
-      genderCategoryId: undefined,
+      genderAttributeId: undefined,
       genderValueId: undefined,
     });
     expect(component.activeChildren()[0].descendants).toEqual([

@@ -89,9 +89,12 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
   readonly attributes = signal<AttributeDTO[]>([]);
   readonly colorAttr = signal<AttributeDTO | null>(null);
   readonly sizeAttr = signal<AttributeDTO | null>(null);
+  // Gender (POL) is a variant attribute without stock quantity.
+  readonly genderAttr = signal<AttributeDTO | null>(null);
 
   readonly colorOptions = signal<AttributeValueDTO[]>([]);
   readonly sizeOptions = signal<AttributeValueDTO[]>([]);
+  readonly genderOptions = signal<AttributeValueDTO[]>([]);
 
   readonly selectedSizes = signal<Record<string, { value: string; qty: number }>>({});
 
@@ -119,6 +122,7 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
     priority: this.fb.nonNullable.control<ProductVariantPriority>('NONE'),
 
     colorValueId: this.fb.control<string | null>(null, [Validators.required]),
+    genderValueId: this.fb.control<string | null>(null, [Validators.required]),
     displayImageName: this.fb.nonNullable.control<string>(''),
   });
 
@@ -130,6 +134,14 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
   private readonly skuInputSig = toSignal(
     this.form.controls.sku.valueChanges.pipe(startWith(this.form.controls.sku.value)),
     { initialValue: this.form.controls.sku.value },
+  );
+
+  // The dropdown caption is a computed; it needs a signal source to follow the chosen colour.
+  private readonly colorValueIdSig = toSignal(
+    this.form.controls.colorValueId.valueChanges.pipe(
+      startWith(this.form.controls.colorValueId.value),
+    ),
+    { initialValue: this.form.controls.colorValueId.value },
   );
 
   readonly duplicateSku = computed(() => {
@@ -158,7 +170,7 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
   );
 
   readonly selectedColorLabel = computed(() => {
-    const id = this.form.controls.colorValueId.value;
+    const id = this.colorValueIdSig();
     if (!id) return null;
 
     const found = this.colorOptions().find((x) => x.id === id);
@@ -228,10 +240,17 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
           this.attributes.set(attrs ?? []);
           const color = (attrs ?? []).find((a) => this.isAttribute(a, 'BOJA')) ?? null;
           const size = (attrs ?? []).find((a) => this.isAttribute(a, 'VELICINA')) ?? null;
+          const gender = (attrs ?? []).find((a) => this.isAttribute(a, 'POL')) ?? null;
           this.colorAttr.set(color);
           this.sizeAttr.set(size);
+          this.genderAttr.set(gender);
 
           return forkJoin({
+            genders: gender?.id
+              ? this.attrApi
+                  .getAttributeValues(gender.id)
+                  .pipe(catchError(() => of([] as AttributeValueDTO[])))
+              : of([] as AttributeValueDTO[]),
             colors: color?.id
               ? this.attrApi
                   .getAttributeValues(color.id)
@@ -247,9 +266,10 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
         finalize(() => this.formLoading.set(false)),
         takeUntilDestroyed(this.destroyRef),
       )
-      .subscribe(({ colors, sizes }) => {
+      .subscribe(({ colors, sizes, genders }) => {
         this.colorOptions.set(colors ?? []);
         this.sizeOptions.set(sizes ?? []);
+        this.genderOptions.set(genders ?? []);
       });
   }
 
@@ -302,6 +322,7 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
       isOutlet: false,
       priority: 'NONE',
       colorValueId: null,
+      genderValueId: null,
       displayImageName: '',
     });
 
@@ -434,9 +455,10 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
     const product = this.selectedProduct();
     const colorAttr = this.colorAttr();
     const sizeAttr = this.sizeAttr();
+    const genderAttr = this.genderAttr();
 
-    if (!product?.id || !colorAttr?.id || !sizeAttr?.id) {
-      this.submitError.set('Nedostaju podaci o atributima (BOJA/VELICINA).');
+    if (!product?.id || !colorAttr?.id || !sizeAttr?.id || !genderAttr?.id) {
+      this.submitError.set('Nedostaju podaci o atributima (BOJA/VELICINA/POL).');
       return;
     }
 
@@ -452,6 +474,9 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
     const colorValueId = v.colorValueId!;
     const colorValue = this.colorOptions().find((x) => x.id === colorValueId)?.value ?? '';
 
+    const genderValueId = v.genderValueId!;
+    const genderValue = this.genderOptions().find((x) => x.id === genderValueId)?.value ?? '';
+
     const sizeEntries = Object.entries(this.selectedSizes());
 
     const attributes = [
@@ -460,6 +485,13 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
         attributeName: colorAttr.name,
         attributeValueId: colorValueId,
         value: colorValue,
+        quantity: 0,
+      },
+      {
+        attributeId: genderAttr.id,
+        attributeName: genderAttr.name,
+        attributeValueId: genderValueId,
+        value: genderValue,
         quantity: 0,
       },
       ...sizeEntries.map(([sizeValueId, meta]) => ({
@@ -505,6 +537,7 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
             isOutlet: false,
             priority: 'NONE',
             colorValueId: null,
+            genderValueId: null,
             displayImageName: '',
           });
 

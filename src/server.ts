@@ -66,12 +66,19 @@ app.get('/sitemap.xml', async (_req, res) => {
       const categories = (await categoriesResponse.json()) as Array<{ id?: string; name?: string }>;
       const byName = (name: string) =>
         categories.find((category) => String(category.name ?? '').toUpperCase() === name)?.id;
-      const polId = byName('POL');
       const categoryId = byName('KATEGORIJA');
+      // Gender is a variant attribute (POL), not a category.
+      const attributesResponse = await fetch(`${apiBaseUrl}/attributes`);
+      const attributes = attributesResponse.ok
+        ? ((await attributesResponse.json()) as Array<{ id?: string; name?: string }>)
+        : [];
+      const polId = attributes.find(
+        (attribute) => String(attribute.name ?? '').toUpperCase() === 'POL',
+      )?.id;
 
       if (polId && categoryId) {
         const [gendersResponse, categoryValuesResponse] = await Promise.all([
-          fetch(`${apiBaseUrl}/categories/${encodeURIComponent(polId)}/values?onlyRoot=true`),
+          fetch(`${apiBaseUrl}/attributes/${encodeURIComponent(polId)}/values`),
           fetch(`${apiBaseUrl}/categories/${encodeURIComponent(categoryId)}/values?onlyRoot=true`),
         ]);
         if (gendersResponse.ok && categoryValuesResponse.ok) {
@@ -99,17 +106,33 @@ app.get('/sitemap.xml', async (_req, res) => {
       }
     }
 
-    const productsResponse = await fetch(`${apiBaseUrl}/products/search`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ page: 0, pageSize: 1000, sortBy: 'NAME', sortOrder: 'ASC' }),
-    });
-    if (productsResponse.ok) {
-      const productPage = (await productsResponse.json()) as { variants?: Array<{ id?: string }> };
-      for (const variant of productPage.variants ?? []) {
+    const sitemapPageSize = 500;
+    const sitemapMaxPages = 40;
+    for (let page = 0; page < sitemapMaxPages; page += 1) {
+      const productsResponse = await fetch(`${apiBaseUrl}/products/search`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({
+          page,
+          pageSize: sitemapPageSize,
+          sortBy: 'NAME',
+          sortOrder: 'ASC',
+          hasActiveStock: true,
+        }),
+      });
+      if (!productsResponse.ok) break;
+
+      const productPage = (await productsResponse.json()) as {
+        variants?: Array<{ id?: string }>;
+        totalResults?: number;
+      };
+      const variants = productPage.variants ?? [];
+      for (const variant of variants) {
         const id = String(variant.id ?? '').trim();
         if (id) paths.add(`/product/${encodeURIComponent(id)}`);
       }
+      const total = Number(productPage.totalResults ?? 0);
+      if (variants.length < sitemapPageSize || (page + 1) * sitemapPageSize >= total) break;
     }
   } catch (error) {
     console.warn('[sitemap] Dynamic catalog entries are temporarily unavailable.', error);

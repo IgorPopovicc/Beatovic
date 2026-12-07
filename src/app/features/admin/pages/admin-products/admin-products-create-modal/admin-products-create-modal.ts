@@ -28,10 +28,9 @@ type SelectOption = { id: string; value: string };
 interface ManagedCategoryIds {
   brand: string;
   category: string;
-  gender: string;
 }
 
-type DropdownKey = 'brand' | 'category' | 'gender';
+type DropdownKey = 'brand' | 'category';
 
 @Component({
   selector: 'app-admin-product-create-modal',
@@ -57,13 +56,11 @@ export class AdminProductCreateModal {
 
   readonly brandOptions = signal<SelectOption[]>([]);
   readonly categoryOptions = signal<SelectOption[]>([]);
-  readonly genderOptions = signal<SelectOption[]>([]);
   private readonly categoryIds = signal<ManagedCategoryIds | null>(null);
 
   // dropdown open states
   readonly brandOpen = signal(false);
   readonly categoryOpen = signal(false);
-  readonly genderOpen = signal(false);
 
   // ✅ čuvamo originalne kategorije (npr. SPORT...) da ih ne obrišemo na PUT-u
   private readonly originalCategories = signal<ProductCategory[]>([]);
@@ -81,7 +78,6 @@ export class AdminProductCreateModal {
 
     brandValueId: this.fb.control<string | null>(null, [Validators.required]),
     categoryValueId: this.fb.control<string | null>(null, [Validators.required]),
-    genderValueId: this.fb.control<string | null>(null, [Validators.required]),
   });
 
   // --- Bridge Reactive Forms -> Signals (da computed radi stabilno) ---
@@ -104,13 +100,6 @@ export class AdminProductCreateModal {
     { initialValue: this.form.controls.categoryValueId.value },
   );
 
-  private readonly genderIdSig = toSignal(
-    this.form.controls.genderValueId.valueChanges.pipe(
-      startWith(this.form.controls.genderValueId.value),
-    ),
-    { initialValue: this.form.controls.genderValueId.value },
-  );
-
   readonly invalid = computed(
     () =>
       this.formStatusSig() === 'INVALID' ||
@@ -126,10 +115,6 @@ export class AdminProductCreateModal {
 
   readonly selectedCategoryLabel = computed(() =>
     this.findLabel(this.categoryOptions(), this.categoryIdSig()),
-  );
-
-  readonly selectedGenderLabel = computed(() =>
-    this.findLabel(this.genderOptions(), this.genderIdSig()),
   );
 
   ngOnInit(): void {
@@ -148,8 +133,6 @@ export class AdminProductCreateModal {
     const brandId = cats.find((c) => c.categoryId === ids.brand)?.categoryValueId ?? null;
     const categoryId =
       cats.find((c) => c.categoryId === ids.category)?.categoryValueId ?? null;
-    const genderId =
-      cats.find((c) => c.categoryId === ids.gender)?.categoryValueId ?? null;
 
     this.form.patchValue({
       productName: this.product.productName ?? '',
@@ -157,7 +140,6 @@ export class AdminProductCreateModal {
       sku: this.product.productSku ?? '',
       brandValueId: brandId,
       categoryValueId: categoryId,
-      genderValueId: genderId,
     });
   }
 
@@ -168,12 +150,11 @@ export class AdminProductCreateModal {
     forkJoin({
       brands: this.catalogApi.getCategoryValuesByName('BREND'),
       categories: this.catalogApi.getCategoryValuesByName('KATEGORIJA'),
-      genders: this.catalogApi.getCategoryValuesByName('POL'),
     })
       .pipe(finalize(() => this.loading.set(false)))
       .subscribe({
-        next: ({ brands, categories, genders }) => {
-          if (!brands || !categories || !genders) {
+        next: ({ brands, categories }) => {
+          if (!brands || !categories) {
             this.error.set('Backend nije vratio sve potrebne kategorije proizvoda.');
             return;
           }
@@ -181,16 +162,12 @@ export class AdminProductCreateModal {
           this.categoryIds.set({
             brand: brands.categoryId,
             category: categories.categoryId,
-            gender: genders.categoryId,
           });
           this.brandOptions.set(
             brands.values.map((v) => ({ id: v.id, value: v.displayValue ?? v.value })),
           );
           this.categoryOptions.set(
             categories.values.map((v) => ({ id: v.id, value: v.displayValue ?? v.value })),
-          );
-          this.genderOptions.set(
-            genders.values.map((v) => ({ id: v.id, value: v.displayValue ?? v.value })),
           );
           this.prefillIfEdit();
         },
@@ -219,21 +196,18 @@ export class AdminProductCreateModal {
   closeAllDropdowns(): void {
     this.brandOpen.set(false);
     this.categoryOpen.set(false);
-    this.genderOpen.set(false);
   }
 
   toggleDropdown(key: DropdownKey): void {
     if (key !== 'brand') this.brandOpen.set(false);
     if (key !== 'category') this.categoryOpen.set(false);
-    if (key !== 'gender') this.genderOpen.set(false);
 
     if (key === 'brand') this.brandOpen.update((v) => !v);
     if (key === 'category') this.categoryOpen.update((v) => !v);
-    if (key === 'gender') this.genderOpen.update((v) => !v);
   }
 
-  // SINGLE select (brand / gender)
-  selectSingle(controlName: 'brandValueId' | 'genderValueId', id: string): void {
+  // SINGLE select (brand). Gender lives on each model (variant) as the POL attribute.
+  selectSingle(controlName: 'brandValueId', id: string): void {
     const c = this.form.controls[controlName];
     c.setValue(id);
     c.markAsDirty();
@@ -241,7 +215,6 @@ export class AdminProductCreateModal {
     c.updateValueAndValidity({ emitEvent: true });
 
     if (controlName === 'brandValueId') this.brandOpen.set(false);
-    if (controlName === 'genderValueId') this.genderOpen.set(false);
   }
 
   // SINGLE select (category)
@@ -305,8 +278,7 @@ export class AdminProductCreateModal {
     const existingManaged = (this.originalCategories() ?? []).filter(
       (c) =>
         c.categoryId === ids.brand ||
-        c.categoryId === ids.category ||
-        c.categoryId === ids.gender,
+        c.categoryId === ids.category,
     );
 
     const categoriesToAdd = selectedCategories.filter(
@@ -373,14 +345,12 @@ export class AdminProductCreateModal {
   private buildSelectedCategoryEntries(v: {
     brandValueId: string | null;
     categoryValueId: string | null;
-    genderValueId: string | null;
   }): Array<{ categoryId: string; categoryValueId: string }> {
     const ids = this.categoryIds();
     if (!ids) return [];
     return [
       ...this.buildCategoryEntrySingle(ids.brand, v.brandValueId),
       ...this.buildCategoryEntrySingle(ids.category, v.categoryValueId),
-      ...this.buildCategoryEntrySingle(ids.gender, v.genderValueId),
     ];
   }
 
@@ -393,7 +363,7 @@ export class AdminProductCreateModal {
   // ESC closes dropdowns first; if none open, closes modal
   @HostListener('document:keydown.escape')
   onEsc(): void {
-    if (this.brandOpen() || this.categoryOpen() || this.genderOpen()) {
+    if (this.brandOpen() || this.categoryOpen()) {
       this.closeAllDropdowns();
       return;
     }

@@ -2,7 +2,7 @@
   min-height: calc(100vh - 98px);
   width: 100%;
   min-width: 0;
-  padding: 120px 16px 60px;
+  padding: 24px 16px 60px;
   background: #eae5e5;
 }
 
@@ -93,7 +93,7 @@
   font-weight: 900;
   cursor: pointer;
   transition:
-    transform 140ms ease,
+    transform 100ms ease-out,
     filter 140ms ease,
     opacity 140ms ease;
   white-space: nowrap;
@@ -104,7 +104,13 @@
   filter: brightness(0.96);
 }
 .btn-logout:active {
-  transform: translateY(1px);
+  transform: scale(0.97);
+}
+
+.btn-logout:focus-visible,
+.nav a:focus-visible {
+  outline: 2px solid #e01824;
+  outline-offset: 2px;
 }
 
 .body {
@@ -126,6 +132,9 @@
   gap: 6px;
   min-width: 0;
   max-width: 100%;
+  /* Keep section navigation reachable while long admin pages scroll. */
+  position: sticky;
+  top: calc(var(--app-nav-height, 98px) + 16px);
 }
 
 .nav a {
@@ -142,8 +151,12 @@
   border: 1px solid transparent;
   transition:
     background 140ms ease,
-    transform 140ms ease,
+    transform 100ms ease-out,
     border-color 140ms ease;
+}
+
+.nav a:active {
+  transform: scale(0.97);
 }
 
 .nav a:hover {
@@ -181,8 +194,16 @@
     -webkit-overflow-scrolling: touch;
     scroll-snap-type: x proximity;
 
-    /* da scrollbar ne "grize" visinu */
-    scrollbar-width: thin;
+    position: static;
+    /* Scroll-edge fade replaces the scrollbar as the "more items" hint. */
+    scrollbar-width: none;
+    padding-right: 36px;
+    -webkit-mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+    mask-image: linear-gradient(to right, #000 calc(100% - 36px), transparent);
+  }
+
+  .nav::-webkit-scrollbar {
+    display: none;
   }
 
   .nav a {
@@ -195,7 +216,7 @@
 /* Mobile: header stack + logout full width + username wrap */
 @media (max-width: 520px) {
   .admin-layout {
-    padding: 110px 12px 50px;
+    padding: 16px 12px 50px;
   }
 
   .head {
@@ -219,10 +240,22 @@
   }
 
   .nav {
-    padding: 10px;
+    padding: 10px 36px 10px 10px;
   }
 
   .nav a {
     padding: 10px 14px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .btn-logout,
+  .nav a {
+    transition: none;
+  }
+
+  .btn-logout:active,
+  .nav a:active {
+    transform: none;
   }
 }

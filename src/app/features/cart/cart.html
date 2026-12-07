@@ -1,7 +1,7 @@
 <section class="cart" aria-label="Korpa">
   <div class="cart-header">
     @if (count() > 0) {
-      <div class="muted">{{ count() }} stavki</div>
+      <div class="muted">{{ itemsLabel() }}</div>
     }
   </div>
 
@@ -170,8 +170,12 @@
         @if (quoteService.quote()) {
         <div class="free-ship">
           <div class="free-title">
-            Za besplatnu dostavu nedostaje samo
-            <strong>{{ toFree().amount | number: '1.2-2' }} {{ currencyLabel(toFree().currency) }}</strong>
+            @if (toFree().amount > 0) {
+              Za besplatnu dostavu nedostaje samo
+              <strong>{{ toFree().amount | number: '1.2-2' }} {{ currencyLabel(toFree().currency) }}</strong>
+            } @else {
+              <strong>Ostvarili ste besplatnu dostavu.</strong>
+            }
           </div>
 
           <div class="progress">

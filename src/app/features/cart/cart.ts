@@ -8,6 +8,7 @@ import { currencyDisplayLabel } from '../../shared/utils/currency';
 import { ProductImageComponent } from '../../shared/ui/product-image/product-image';
 import { TurnstileWidgetComponent } from '../../shared/ui/turnstile-widget/turnstile-widget';
 import { CartQuoteService } from '../../core/cart/cart-quote.service';
+import { cartItemsLabel } from '../../shared/utils/plural';
 
 @Component({
   selector: 'app-cart',
@@ -24,6 +25,7 @@ export class CartComponent {
 
   items = this.cart.items;
   count = this.cart.itemsCount;
+  itemsLabel = computed(() => cartItemsLabel(this.count()));
 
   subtotal = computed(() => ({
     amount: this.quoteService.quote()?.subtotal ?? null,

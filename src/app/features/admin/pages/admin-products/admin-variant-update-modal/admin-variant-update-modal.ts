@@ -11,7 +11,8 @@ import {
   signal,
 } from '@angular/core';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
-import { catchError, finalize, forkJoin, of, switchMap } from 'rxjs';
+import { catchError, finalize, forkJoin, of, startWith, switchMap } from 'rxjs';
+import { toSignal } from '@angular/core/rxjs-interop';
 
 import { AdminProductsApi } from '../../../../../core/admin-api/admin-products-api';
 import { AdminAttributesApi } from '../../../../../core/admin-api/admin-attributes-api';
@@ -29,6 +30,7 @@ import {
 
 import { runtimeMediaUrl } from '../../../../../core/config/runtime-config.service';
 import { colorSwatchLabel, parseColorSwatch } from '../../../../../shared/utils/color-swatch';
+import { parseApiDateTime } from '../../../../../shared/utils/api-date';
 import {
   ProductVariantPriority,
   isProductVariantPriority,
@@ -82,6 +84,9 @@ export class AdminVariantUpdateModal {
   readonly attributes = signal<AttributeDTO[]>([]);
   readonly colorAttr = signal<AttributeDTO | null>(null);
   readonly sizeAttr = signal<AttributeDTO | null>(null);
+  // Gender (POL) is a variant attribute without stock quantity.
+  readonly genderAttr = signal<AttributeDTO | null>(null);
+  readonly genderOptions = signal<AttributeValueDTO[]>([]);
   readonly colorOptions = signal<AttributeValueDTO[]>([]);
   readonly sizeOptions = signal<AttributeValueDTO[]>([]);
 
@@ -107,6 +112,7 @@ export class AdminVariantUpdateModal {
 
   // SELECTED
   readonly selectedColorValueId = signal<string>('');
+  readonly selectedGenderValueId = signal<string>('');
   readonly selectedSizes = signal<Record<string, SizeMeta>>({});
   readonly selectedAddSizeValueId = signal<string>('');
   private readonly initialPriority = signal<ProductVariantPriority>('NONE');
@@ -188,10 +194,17 @@ export class AdminVariantUpdateModal {
           this.attributes.set(attrs ?? []);
           const color = (attrs ?? []).find((a) => this.isAttribute(a, 'BOJA')) ?? null;
           const size = (attrs ?? []).find((a) => this.isAttribute(a, 'VELICINA')) ?? null;
+          const gender = (attrs ?? []).find((a) => this.isAttribute(a, 'POL')) ?? null;
           this.colorAttr.set(color);
           this.sizeAttr.set(size);
+          this.genderAttr.set(gender);
 
           return forkJoin({
+            genders: gender?.id
+              ? this.attrApi
+                  .getAttributeValues(gender.id)
+                  .pipe(catchError(() => of([] as AttributeValueDTO[])))
+              : of([] as AttributeValueDTO[]),
             colors: color?.id
               ? this.attrApi
                   .getAttributeValues(color.id)
@@ -227,6 +240,7 @@ export class AdminVariantUpdateModal {
       .subscribe(({ details, attrsPack, discounts }) => {
         this.colorOptions.set(attrsPack?.colors ?? []);
         this.sizeOptions.set(attrsPack?.sizes ?? []);
+        this.genderOptions.set(attrsPack?.genders ?? []);
 
         this.discounts.set(discounts ?? []);
         this.initialDiscountVariantIdsByDiscountId.set({});
@@ -280,6 +294,11 @@ export class AdminVariantUpdateModal {
     } else {
       this.selectedColorValueId.set('');
     }
+
+    // gender (optional on legacy variants that were created before POL became an attribute)
+    this.selectedGenderValueId.set(
+      String(this.findGenderEntry(details, this.genderAttr()?.id)?.attributeValueId ?? ''),
+    );
 
     // sizes
     const sizeMap: Record<string, SizeMeta> = {};
@@ -396,7 +415,14 @@ export class AdminVariantUpdateModal {
     return false;
   });
 
-  readonly invalid = computed(() => this.saving() || this.form.invalid || this.sizesInvalid());
+  private readonly formStatusSig = toSignal(
+    this.form.statusChanges.pipe(startWith(this.form.status)),
+    { initialValue: this.form.status },
+  );
+
+  readonly invalid = computed(
+    () => this.saving() || this.formStatusSig() === 'INVALID' || this.sizesInvalid(),
+  );
 
   // ======= EXISTING IMAGES REMOVE =======
   toggleRemoveImage(imageId: string): void {
@@ -511,7 +537,7 @@ export class AdminVariantUpdateModal {
         day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
-      }).format(new Date(iso));
+      }).format(parseApiDateTime(iso) ?? new Date(iso));
     } catch {
       return iso;
     }
@@ -522,6 +548,8 @@ export class AdminVariantUpdateModal {
     colorAttr: AttributeDTO,
     sizeAttr: AttributeDTO,
     colorValueId: string,
+    genderAttr: AttributeDTO | null = null,
+    genderValueId = '',
   ): { attributesToAdd: ProductAttribute[]; attributeVariantIdsToRemove: string[] } {
     const existing = details.attributes ?? [];
     const existingColor = existing.find((a) => this.isColorAttributeEntry(a, colorAttr.id));
@@ -538,6 +566,22 @@ export class AdminVariantUpdateModal {
     const toRemove = new Set<string>();
 
     const rawColorValue = this.colorOptions().find((x) => x.id === colorValueId)?.value ?? '';
+
+    // Replacing a gender needs both the new attribute and the old variant-attribute ID removed.
+    if (genderAttr?.id && genderValueId) {
+      const existingGender = this.findGenderEntry(details, genderAttr.id);
+      if (!existingGender || existingGender.attributeValueId !== genderValueId) {
+        if (existingGender?.id) toRemove.add(existingGender.id);
+        attributesToAdd.push({
+          id: crypto.randomUUID(),
+          attributeId: genderAttr.id,
+          attributeName: genderAttr.name,
+          attributeValueId: genderValueId,
+          value: this.genderOptions().find((x) => x.id === genderValueId)?.value ?? '',
+          quantity: 0,
+        });
+      }
+    }
 
     if (!existingColor || existingColor.attributeValueId !== colorValueId) {
       if (existingColor?.id) toRemove.add(existingColor.id);
@@ -640,7 +684,14 @@ export class AdminVariantUpdateModal {
     }
 
     const v = this.form.getRawValue();
-    const attributeDiff = this.buildAttributeDiff(d, colorAttr, sizeAttr, colorValueId);
+    const attributeDiff = this.buildAttributeDiff(
+      d,
+      colorAttr,
+      sizeAttr,
+      colorValueId,
+      this.genderAttr(),
+      this.selectedGenderValueId(),
+    );
     const discountDiff = this.buildDiscountDiff();
 
     const dto: UpdateProductVariantDTO = {
@@ -733,6 +784,17 @@ export class AdminVariantUpdateModal {
   private isAttribute(attr: AttributeDTO | null | undefined, target: string): boolean {
     const normTarget = this.normalizeKey(target);
     return [attr?.name, attr?.displayValue].some((value) => this.normalizeKey(value) === normTarget);
+  }
+
+  private findGenderEntry(
+    details: ProductVariant,
+    genderAttrId?: string,
+  ): ProductAttribute | undefined {
+    return (details.attributes ?? []).find(
+      (attr) =>
+        (!!genderAttrId && String(attr.attributeId ?? '').trim() === genderAttrId) ||
+        this.normalizeKey(attr.attributeName) === 'POL',
+    );
   }
 
   private isColorAttributeEntry(attr: ProductAttribute, colorAttrId?: string): boolean {

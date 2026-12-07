@@ -1,4 +1,4 @@
-import { CommonModule, isPlatformBrowser } from '@angular/common';
+import { CommonModule, DOCUMENT, isPlatformBrowser } from '@angular/common';
 import { HttpErrorResponse, HttpResponse } from '@angular/common/http';
 import { Component, OnInit, PLATFORM_ID, computed, effect, inject, signal } from '@angular/core';
 import { ActivatedRoute, Router } from '@angular/router';
@@ -47,6 +47,7 @@ export class OrderEmailVerificationPageComponent implements OnInit {
   private readonly seo = inject(SeoService);
   private readonly platformId = inject(PLATFORM_ID);
   private readonly config = inject(RuntimeConfigService);
+  private readonly document = inject(DOCUMENT);
 
   readonly state = signal<OrderVerifyState>('loading');
   readonly details = signal<string | null>(null);
@@ -170,10 +171,12 @@ export class OrderEmailVerificationPageComponent implements OnInit {
     this.state.set('loading');
     this.details.set(null);
 
-    this.emailActionsApi.verifyOrderEmail(token).subscribe({
-      next: (response) => this.handleVerifySuccess(response),
-      error: (err: unknown) => this.handleVerifyError(err),
-    });
+    // The API answers this link with a redirect to the storefront result page. A fetch cannot
+    // follow that cross-origin redirect (CORS blocks it), so the action succeeded on the server
+    // while this page reported a failure. Hand the browser to the API and let it land there.
+    this.document.location.replace(
+      this.config.apiUrl(`/orders/verify/${encodeURIComponent(token)}`),
+    );
   }
 
   private handleVerifySuccess(response: HttpResponse<string>): void {

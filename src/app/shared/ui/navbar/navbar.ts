@@ -226,7 +226,8 @@ export class Navbar implements OnInit, OnDestroy {
   }
 
   private loadDynamicMenu() {
-    const pol$ = this.catalogApi.getCategoryIdByName('POL');
+    // Gender is a variant attribute (POL), not a category.
+    const pol$ = this.catalogApi.getAttributeIdByName('POL');
     const kat$ = this.catalogApi.getCategoryIdByName('KATEGORIJA');
     const football$ = this.initialSearchMenuItem('SPORT', 'FUDBAL', 'Fudbal');
     const colmar$ = this.initialSearchMenuItem('BREND', 'COLMAR', 'Colmar', true);
@@ -239,7 +240,7 @@ export class Navbar implements OnInit, OnDestroy {
         }
 
         forkJoin([
-          this.catalogApi.getCategoryValues(polId, { onlyRoot: true }),
+          this.catalogApi.getAttributeValues(polId),
           this.catalogApi.getCategoryValues(katId, { onlyRoot: true }),
         ]).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
           next: ([polValues, rootCategories]) => {
@@ -302,7 +303,7 @@ export class Navbar implements OnInit, OnDestroy {
                     childLinkPrefix: `/catalog/${gender.slug}/${category.slug}`,
                     hasChildren: category.hasChildren,
                     categoryId: katId,
-                    genderCategoryId: polId,
+                    genderAttributeId: polId,
                     genderValueId: gender.id,
                   })),
                 }));
@@ -452,7 +453,7 @@ export class Navbar implements OnInit, OnDestroy {
       .getVisibleChildren({
         categoryId: child.categoryId,
         parentCategoryValueId: child.id,
-        genderCategoryId: child.genderCategoryId,
+        genderAttributeId: child.genderAttributeId,
         genderValueId: child.genderValueId,
       })
       .subscribe({
@@ -569,7 +570,10 @@ export class Navbar implements OnInit, OnDestroy {
     const cats = v.categories ?? [];
     const categoryValue = (c?: VariantCategory) => String(c?.displayValue ?? c?.value ?? '').trim();
     const brand = categoryValue(cats.find((c) => (c.categoryName ?? '').toUpperCase() === 'BREND'));
-    const gender = categoryValue(cats.find((c) => (c.categoryName ?? '').toUpperCase() === 'POL'));
+    const genderAttribute = (v.attributes ?? []).find(
+      (a) => (a.attributeName ?? '').toUpperCase() === 'POL',
+    );
+    const gender = String(genderAttribute?.displayValue ?? genderAttribute?.value ?? '').trim();
     const cat = categoryValue(
       cats.find((c) => (c.categoryName ?? '').toUpperCase() === 'KATEGORIJA'),
     );
@@ -787,7 +791,7 @@ interface MenuChild {
   childLinkPrefix: string;
   hasChildren: boolean;
   categoryId: string;
-  genderCategoryId?: string;
+  genderAttributeId?: string;
   genderValueId?: string;
   loading?: boolean;
   expanded?: boolean;
