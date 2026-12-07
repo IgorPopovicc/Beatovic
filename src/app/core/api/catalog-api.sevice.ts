@@ -160,4 +160,58 @@ export class CatalogApiService {
       }),
     );
   }
+
+  // Variant attributes (VELICINA, BOJA, POL). Gender is an attribute, not a category:
+  // its IDs are not interchangeable with category IDs.
+  private attributes$?: Observable<ApiCategory[]>;
+  private attributeValuesCache = new Map<string, Observable<ApiCategoryValue[]>>();
+
+  getAttributes(): Observable<ApiCategory[]> {
+    if (!this.attributes$) {
+      this.attributes$ = this.http.get<RawApiCategory[]>(`${this.baseUrl}/attributes`).pipe(
+        map((items) =>
+          items.map(normalizeCategory).filter((item): item is ApiCategory => item !== null),
+        ),
+        catchError((error) => {
+          this.attributes$ = undefined;
+          return throwError(() => error);
+        }),
+        shareReplay({ bufferSize: 1, refCount: false }),
+      );
+    }
+    return this.attributes$;
+  }
+
+  getAttributeIdByName(name: string): Observable<string | null> {
+    const target = name.trim().toUpperCase();
+    return this.getAttributes().pipe(
+      map((attributes) => attributes.find((a) => a.name?.toUpperCase() === target)?.id ?? null),
+    );
+  }
+
+  getAttributeValues(attributeId: string): Observable<ApiCategoryValue[]> {
+    const id = String(attributeId ?? '').trim();
+    if (!id) return of([]);
+
+    const existing = this.attributeValuesCache.get(id);
+    if (existing) return existing;
+
+    const req$ = this.http
+      .get<RawApiCategoryValue[]>(`${this.baseUrl}/attributes/${encodeURIComponent(id)}/values`)
+      .pipe(
+        map((items) =>
+          items
+            .map(normalizeCategoryValue)
+            .filter((item): item is ApiCategoryValue => item !== null),
+        ),
+        catchError((error) => {
+          this.attributeValuesCache.delete(id);
+          return throwError(() => error);
+        }),
+        shareReplay({ bufferSize: 1, refCount: false }),
+      );
+
+    this.attributeValuesCache.set(id, req$);
+    return req$;
+  }
 }

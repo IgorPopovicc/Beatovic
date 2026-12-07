@@ -214,7 +214,7 @@
                     <label class="toggle">
                       <input type="checkbox" formControlName="isNew" />
                       <span class="pill"></span>
-                      <span class="t">isNew</span>
+                      <span class="t">Označi kao novo</span>
                     </label>
                   </div>
 
@@ -223,7 +223,7 @@
                     <label class="toggle">
                       <input type="checkbox" formControlName="isOutlet" />
                       <span class="pill"></span>
-                      <span class="t">isOutlet</span>
+                      <span class="t">Označi kao outlet</span>
                     </label>
                   </div>
 
@@ -295,6 +295,23 @@
 
                     @if (form.controls.colorValueId.touched && form.controls.colorValueId.invalid) {
                       <div class="field-err">Boja je obavezna.</div>
+                    }
+                  </div>
+
+                  <div class="field">
+                    <label class="label" for="variant-create-gender">Pol</label>
+                    <select
+                      id="variant-create-gender"
+                      class="input"
+                      formControlName="genderValueId"
+                    >
+                      <option [ngValue]="null" disabled>Izaberi pol</option>
+                      @for (o of genderOptions(); track o.id) {
+                        <option [ngValue]="o.id">{{ o.displayValue || o.value }}</option>
+                      }
+                    </select>
+                    @if (form.controls.genderValueId.touched && form.controls.genderValueId.invalid) {
+                      <div class="field-err">Pol je obavezan.</div>
                     }
                   </div>
 

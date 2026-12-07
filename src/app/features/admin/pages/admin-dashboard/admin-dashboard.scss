@@ -589,10 +589,6 @@
     font-size: 22px;
   }
 
-  .kpi-grid {
-    grid-template-columns: 1fr;
-  }
-
   .stats-grid,
   .summary-grid,
   .quick-grid {
@@ -605,5 +601,11 @@
 
   .hero-actions {
     width: 100%;
+  }
+}
+
+@media (max-width: 340px) {
+  .kpi-grid {
+    grid-template-columns: 1fr;
   }
 }

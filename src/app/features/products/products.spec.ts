@@ -284,7 +284,7 @@ describe('Products URL state restoration', () => {
     });
     const request = () => productsApi.search.calls.mostRecent().args[0];
     expect(request().initialCategoryFilters).toEqual(football);
-    expect(request().categoryFilters).toEqual({});
+    expect(request().categoryFilters).toBeUndefined();
     component.goPage(2);
     expect(request().page).toBe(1);
     expect(request().initialCategoryFilters).toEqual(football);
@@ -293,7 +293,7 @@ describe('Products URL state restoration', () => {
     component.setInStock(true);
     component.resetFilters(false);
     expect(request().initialCategoryFilters).toEqual(football);
-    expect(request().hasActiveStock).toBeFalse();
+    expect(request().hasActiveStock).toBeUndefined();
     expect(navigate.calls.mostRecent().args[1]?.queryParams?.['icf']).toBe(JSON.stringify(football));
     queryParams.next(convertToParamMap({ icf: JSON.stringify(colmar) }));
     expect(request().initialCategoryFilters).toEqual(colmar);
@@ -403,10 +403,12 @@ describe('Products standalone category descendants', () => {
       'getCategoryIdByName',
       'getCategoryValues',
       'getCategoryChildren',
+      'getAttributeIdByName',
+      'getAttributeValues',
     ]);
-    catalogApi.getCategoryIdByName.and.callFake((name) =>
-      of(name === 'POL' ? 'pol-id' : 'category-id'),
-    );
+    catalogApi.getAttributeIdByName.and.returnValue(of('pol-id'));
+    catalogApi.getAttributeValues.and.callFake((id) => catalogApi.getCategoryValues(id));
+    catalogApi.getCategoryIdByName.and.returnValue(of('category-id'));
     catalogApi.getCategoryValues.and.callFake((id) =>
       id === 'pol-id'
         ? of([{ id: 'men-id', value: 'MUSKARCI' }])
@@ -487,12 +489,14 @@ describe('Products gender-aware category context', () => {
       'getCategoryIdByName',
       'getCategoryValues',
       'getCategoryChildren',
+      'getAttributeIdByName',
+      'getAttributeValues',
     ]);
-    catalogApi.getCategoryIdByName.and.callFake((name) =>
-      of(name === 'POL' ? 'gender-category-id' : 'category-id'),
-    );
+    catalogApi.getAttributeIdByName.and.returnValue(of('gender-attribute-id'));
+    catalogApi.getAttributeValues.and.callFake((id) => catalogApi.getCategoryValues(id));
+    catalogApi.getCategoryIdByName.and.returnValue(of('category-id'));
     catalogApi.getCategoryValues.and.callFake((id) =>
-      id === 'gender-category-id'
+      id === 'gender-attribute-id'
         ? of([{ id: 'men-id', value: 'MUSKARCI', displayValue: 'Muškarci' }])
         : of([
             {
@@ -541,7 +545,7 @@ describe('Products gender-aware category context', () => {
 
     expect(productsApi.search.calls.mostRecent().args[0]).toEqual(
       jasmine.objectContaining({
-        initialCategoryFilters: { 'gender-category-id': ['men-id'] },
+        initialAttributeFilters: { 'gender-attribute-id': ['men-id'] },
         categoryFilters: { 'category-id': ['clothing-id'] },
       }),
     );
@@ -566,7 +570,7 @@ describe('Products gender-aware category context', () => {
 
     expect(productsApi.search.calls.mostRecent().args[0]).toEqual(
       jasmine.objectContaining({
-        initialCategoryFilters: { 'gender-category-id': ['men-id'] },
+        initialAttributeFilters: { 'gender-attribute-id': ['men-id'] },
         categoryFilters: {
           'category-id': ['clothing-id'],
           'brand-id': ['brand-value-id'],

@@ -87,8 +87,24 @@
                 <label class="label">CIJENA</label>
                 <input class="input" type="number" formControlName="price" min="0" step="0.01" />
                 @if (form.controls.price.touched && form.controls.price.invalid) {
-                  <div class="field-err">Cijena je obavezna.</div>
+                  <div class="field-err">Unesite ispravnu cijenu (0 ili više).</div>
                 }
+              </div>
+
+              <div class="field">
+                <label class="label" for="variant-update-gender">POL</label>
+                <select
+                  id="variant-update-gender"
+                  class="input"
+                  (change)="selectedGenderValueId.set($any($event.target).value)"
+                >
+                  <option value="" [selected]="!selectedGenderValueId()" disabled>Izaberi pol</option>
+                  @for (o of genderOptions(); track o.id) {
+                    <option [value]="o.id" [selected]="selectedGenderValueId() === o.id">
+                      {{ o.displayValue || o.value }}
+                    </option>
+                  }
+                </select>
               </div>
 
               <div class="field dd-wrap" (click)="$event.stopPropagation()">
@@ -152,7 +168,7 @@
                 <label class="toggle">
                   <input type="checkbox" formControlName="isNew" />
                   <span class="pill"></span>
-                  <span class="t">isNew</span>
+                  <span class="t">Označi kao novo</span>
                 </label>
               </div>
 
@@ -161,7 +177,7 @@
                 <label class="toggle">
                   <input type="checkbox" formControlName="isOutlet" />
                   <span class="pill"></span>
-                  <span class="t">isOutlet</span>
+                  <span class="t">Označi kao outlet</span>
                 </label>
               </div>
 

@@ -11,6 +11,7 @@ import {
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
 import {
   ActivatedRoute,
+  NavigationEnd,
   NavigationStart,
   ParamMap,
   Params,
@@ -59,11 +60,15 @@ type RouteContext = {
   searchMode: boolean;
   forceSale: boolean;
   initialCategoryFilters: Record<string, string[]>;
+  // Gender (POL) is a variant attribute; fixed gender pages pin it here.
+  initialAttributeFilters: Record<string, string[]>;
   categoryFilters: Record<string, string[]>;
   categoryCategoryId: string | null;
   parentCategoryValue: ApiCategoryValue | null;
   rawCategoryChildren: ApiCategoryValue[];
   categoryChildLinkPrefix: string;
+  // API display names (with diacritics) for the heading and title; slugs are the fallback.
+  labels?: { gender?: string; category?: string; subcategory?: string };
 };
 
 type RouteResolution =
@@ -82,6 +87,7 @@ type RouteResolution =
 type ProductsRequestState = {
   searchQuery: string;
   initialCategoryFilters: Record<string, string[]>;
+  initialAttributeFilters: Record<string, string[]>;
   categoryFilters: Record<string, string[]>;
   attributeFilters: Record<string, string[]>;
   minPrice: number | null;
@@ -135,6 +141,8 @@ export class Products implements OnInit, OnDestroy {
   private scrollAfterPageLoad = false;
   private currentQueryParams: ParamMap | null = null;
   private readonly pendingInternalQueryStates = new Set<string>();
+  // False while a new route context is being resolved, so a stale title is never re-applied.
+  private seoContextReady = false;
   private readonly restorePosition = signal<[number, number] | null>(null);
 
   filtersOpen = signal(false);
@@ -163,6 +171,11 @@ export class Products implements OnInit, OnDestroy {
 
     if (this.isAllProductsMode()) {
       return 'Svi proizvodi';
+    }
+
+    const labels = this.currentContext()?.labels;
+    if (labels) {
+      return [labels.gender, labels.category, labels.subcategory].filter(Boolean).join(' / ');
     }
 
     const gender = this.genderSlug();
@@ -336,6 +349,10 @@ export class Products implements OnInit, OnDestroy {
         if (event.navigationTrigger === 'popstate') this.scrollAfterPageLoad = false;
       } else if (event instanceof Scroll) {
         this.restorePosition.set(event.position);
+      } else if (event instanceof NavigationEnd) {
+        // RouteSeoService resets title/description from static route data on every navigation,
+        // including this page's own filter/sort/page URL updates.
+        this.reapplySeo();
       }
     });
 
@@ -364,6 +381,8 @@ export class Products implements OnInit, OnDestroy {
           // This prevents a slower response from repainting stale gender/category facets.
           this.searchSub?.unsubscribe();
           this.searchSub = undefined;
+          this.seoContextReady = false;
+          this.currentContext.set(null);
           this.response.set(null);
           this.loading.set(true);
           this.error.set(null);
@@ -390,6 +409,7 @@ export class Products implements OnInit, OnDestroy {
                 searchMode: true,
                 forceSale,
                 initialCategoryFilters: {},
+                initialAttributeFilters: {},
                 categoryFilters: {},
                 categoryCategoryId: null,
                 parentCategoryValue: null,
@@ -410,6 +430,7 @@ export class Products implements OnInit, OnDestroy {
                 searchMode: false,
                 forceSale,
                 initialCategoryFilters: {},
+                initialAttributeFilters: {},
                 categoryFilters: {},
                 categoryCategoryId: null,
                 parentCategoryValue: null,
@@ -461,11 +482,13 @@ export class Products implements OnInit, OnDestroy {
                               searchMode: false,
                               forceSale,
                               initialCategoryFilters: {},
+                              initialAttributeFilters: {},
                               categoryFilters: { [katId]: [category.id] },
                               categoryCategoryId: katId,
                               parentCategoryValue: category,
                               rawCategoryChildren: children,
                               categoryChildLinkPrefix: `/catalog/${sectionSlug}`,
+                              labels: { category: this.displayLabel(category, sectionSlug) },
                             },
                           }) satisfies RouteResolution,
                       ),
@@ -486,7 +509,7 @@ export class Products implements OnInit, OnDestroy {
           }
 
           return forkJoin([
-            this.catalogApi.getCategoryIdByName('POL'),
+            this.catalogApi.getAttributeIdByName('POL'),
             this.catalogApi.getCategoryIdByName('KATEGORIJA'),
           ]).pipe(
             switchMap(([polId, katId]) => {
@@ -501,7 +524,7 @@ export class Products implements OnInit, OnDestroy {
               }
 
               return combineLatest([
-                this.catalogApi.getCategoryValues(polId, { onlyRoot: true }),
+                this.catalogApi.getAttributeValues(polId),
                 this.catalogApi.getCategoryValues(katId, { onlyRoot: true }),
               ]).pipe(
                 switchMap(([polValues, katValues]) => {
@@ -540,11 +563,16 @@ export class Products implements OnInit, OnDestroy {
                                 searchMode: false,
                                 forceSale,
                                 initialCategoryFilters: {},
+                                initialAttributeFilters: {},
                                 categoryFilters: { [katId]: [child.id] },
                                 categoryCategoryId: katId,
                                 parentCategoryValue: standaloneParent,
                                 rawCategoryChildren: children,
                                 categoryChildLinkPrefix: `/catalog/${genderSlug}`,
+                                labels: {
+                                  category: this.displayLabel(standaloneParent, genderSlug),
+                                  subcategory: this.displayLabel(child, categorySlug),
+                                },
                               },
                             } satisfies RouteResolution)
                           : ({
@@ -571,6 +599,7 @@ export class Products implements OnInit, OnDestroy {
                   const buildContext = (
                     categoryValueId: string,
                     children: ApiCategoryValue[],
+                    subcategoryValue: ApiCategoryValue | null = null,
                   ): RouteResolution => ({
                     ok: true,
                     context: {
@@ -580,12 +609,20 @@ export class Products implements OnInit, OnDestroy {
                       searchQuery,
                       searchMode: false,
                       forceSale,
-                      initialCategoryFilters: { [polId]: [genderValue.id] },
+                      initialCategoryFilters: {},
+                      initialAttributeFilters: { [polId]: [genderValue.id] },
                       categoryFilters: { [katId]: [categoryValueId] },
                       categoryCategoryId: katId,
                       parentCategoryValue: categoryValue,
                       rawCategoryChildren: children,
                       categoryChildLinkPrefix: `/catalog/${genderSlug}/${categorySlug}`,
+                      labels: {
+                        gender: this.displayLabel(genderValue, genderSlug),
+                        category: this.displayLabel(categoryValue, categorySlug),
+                        subcategory: subcategoryValue
+                          ? this.displayLabel(subcategoryValue, subcategorySlug)
+                          : '',
+                      },
                     },
                   });
 
@@ -599,7 +636,7 @@ export class Products implements OnInit, OnDestroy {
                           this.normalizeKey(fromSlug(subcategorySlug)),
                       );
                       return child
-                        ? buildContext(child.id, children)
+                        ? buildContext(child.id, children, child)
                         : ({
                             ok: false,
                             reason: 'category_not_found',
@@ -636,15 +673,8 @@ export class Products implements OnInit, OnDestroy {
         this.requestState.set(
           this.createRequestStateFromQuery(resolution.context, this.currentQueryParams),
         );
-        if (resolution.context.searchMode) {
-          this.applySearchSeo(resolution.context.searchQuery);
-        } else {
-          this.applySeo(
-            resolution.context.genderSlug,
-            resolution.context.categorySlug,
-            resolution.context.subcategorySlug,
-          );
-        }
+        this.seoContextReady = true;
+        this.reapplySeo();
         this.runSearch();
       });
   }
@@ -856,6 +886,9 @@ export class Products implements OnInit, OnDestroy {
   private buildRequestBody(state: ProductsRequestState): ProductsSearchRequest {
     const body: ProductsSearchRequest = {
       initialCategoryFilters: state.initialCategoryFilters,
+      ...(Object.keys(state.initialAttributeFilters).length > 0
+        ? { initialAttributeFilters: state.initialAttributeFilters }
+        : {}),
       page: state.page,
       pageSize: state.pageSize,
       sortBy: state.sortBy,
@@ -879,6 +912,7 @@ export class Products implements OnInit, OnDestroy {
     return {
       searchQuery: context.searchQuery,
       initialCategoryFilters: context.initialCategoryFilters,
+      initialAttributeFilters: context.initialAttributeFilters,
       categoryFilters: context.categoryFilters,
       attributeFilters: {},
       minPrice: null,
@@ -1030,6 +1064,7 @@ export class Products implements OnInit, OnDestroy {
     return JSON.stringify({
       ...state,
       initialCategoryFilters: this.encodeFilterMap(state.initialCategoryFilters),
+      initialAttributeFilters: this.encodeFilterMap(state.initialAttributeFilters),
       categoryFilters: this.encodeFilterMap(state.categoryFilters),
       attributeFilters: this.encodeFilterMap(state.attributeFilters),
     });
@@ -1126,6 +1161,17 @@ export class Products implements OnInit, OnDestroy {
     this.seo.clearStructuredData();
   }
 
+  private reapplySeo(): void {
+    const context = this.currentContext();
+    if (!this.seoContextReady || !context) return;
+
+    if (context.searchMode) {
+      this.applySearchSeo(context.searchQuery);
+    } else {
+      this.applySeo(context.genderSlug, context.categorySlug, context.subcategorySlug);
+    }
+  }
+
   private applySeo(genderSlug: string, categorySlug: string, subcategorySlug = ''): void {
     const path = this.currentPath();
     if (!genderSlug && !categorySlug) {
@@ -1139,9 +1185,13 @@ export class Products implements OnInit, OnDestroy {
       return;
     }
 
-    const genderLabel = genderSlug ? toLabel(fromSlug(genderSlug)) : 'Proizvodi';
-    const categoryLabel = categorySlug ? toLabel(fromSlug(categorySlug)) : '';
-    const subcategoryLabel = subcategorySlug ? toLabel(fromSlug(subcategorySlug)) : '';
+    const labels = this.currentContext()?.labels;
+    const genderLabel =
+      labels?.gender || (genderSlug ? toLabel(fromSlug(genderSlug)) : labels ? '' : 'Proizvodi');
+    const categoryLabel =
+      labels?.category || (categorySlug ? toLabel(fromSlug(categorySlug)) : '');
+    const subcategoryLabel =
+      labels?.subcategory || (subcategorySlug ? toLabel(fromSlug(subcategorySlug)) : '');
     const joined = [genderLabel, categoryLabel, subcategoryLabel].filter(Boolean).join(' / ');
 
     this.seo.setPage({
@@ -1226,6 +1276,12 @@ export class Products implements OnInit, OnDestroy {
 
   private mapVariantToProductCard(v: Variant): ProductCard {
     return mapVariantToProductCard(v);
+  }
+
+  private displayLabel(value: ApiCategoryValue | null | undefined, slug: string): string {
+    const display = String(value?.displayValue ?? '').trim();
+    if (!display) return slug ? toLabel(fromSlug(slug)) : '';
+    return display.charAt(0).toLocaleUpperCase('bs') + display.slice(1).toLocaleLowerCase('bs');
   }
 
   private smartSizeCompare(a: string, b: string): number {
