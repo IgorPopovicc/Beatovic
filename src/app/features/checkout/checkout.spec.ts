@@ -3,11 +3,12 @@ import localeBs from '@angular/common/locales/bs';
 import { HttpErrorResponse, provideHttpClient } from '@angular/common/http';
 import { LOCALE_ID, provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
-import { provideRouter } from '@angular/router';
+import { Router, provideRouter } from '@angular/router';
 import { Subject, of, throwError } from 'rxjs';
 
 import { OrdersApiService } from '../../core/api/orders-api.service';
 import { CreateUnregisteredOrderDTO, OrderQuoteDTO } from '../../core/api/orders.models';
+import { CartRefreshService } from '../../core/cart/cart-refresh.service';
 import { CartStore } from '../../core/cart/cart.store';
 import { TurnstileTokenService } from '../../core/security/turnstile-token.service';
 import { CheckoutComponent } from './checkout';
@@ -20,6 +21,7 @@ describe('CheckoutComponent', () => {
   let cart: CartStore;
   let turnstile: TurnstileTokenService;
   let ordersApi: jasmine.SpyObj<OrdersApiService>;
+  let refresh: jasmine.SpyObj<CartRefreshService>;
 
   const successfulQuote = (overrides: Partial<OrderQuoteDTO> = {}): OrderQuoteDTO => ({
     subtotal: 120,
@@ -66,6 +68,8 @@ describe('CheckoutComponent', () => {
       'createUnregisteredOrder',
     ]);
     ordersApi.createOrderQuote.and.returnValue(of({ subtotal: 120, discountAmount: 0, totalPrice: 120 }));
+    refresh = jasmine.createSpyObj<CartRefreshService>('CartRefreshService', ['refresh']);
+    refresh.refresh.and.returnValue(of(false));
 
     await TestBed.configureTestingModule({
       imports: [CheckoutComponent],
@@ -75,6 +79,7 @@ describe('CheckoutComponent', () => {
         provideHttpClient(),
         { provide: LOCALE_ID, useValue: 'bs' },
         { provide: OrdersApiService, useValue: ordersApi },
+        { provide: CartRefreshService, useValue: refresh },
       ],
     }).compileComponents();
 
@@ -341,8 +346,7 @@ describe('CheckoutComponent', () => {
     expect(turnstile.token('checkout')).toBe('order-turnstile-token');
   });
 
-  it('keeps the cart and invalidates the quote after a final-order stock conflict', () => {
-    addCartItem('size-attribute-a::M', 2);
+  const fillOrderForm = (): void => {
     component.form.patchValue({
       fullName: 'Amar Hadžić',
       email: 'kupac@example.com',
@@ -353,23 +357,120 @@ describe('CheckoutComponent', () => {
       privacyPolicyAccepted: true,
     });
     turnstile.setToken('checkout', 'order-turnstile-token');
+  };
+
+  const rejectOrder = (status: number, body: unknown): jasmine.Spy => {
+    const navigate = spyOn(TestBed.inject(Router), 'navigate').and.resolveTo(true);
+    addCartItem('size-attribute-a::43.3333333333333', 2);
+    fillOrderForm();
+    refresh.refresh.calls.reset();
     ordersApi.createUnregisteredOrder.and.returnValue(
-      throwError(
-        () =>
-          new HttpErrorResponse({
-            status: 409,
-            error: { code: 'INVENTORY_CONFLICT', message: 'Insufficient stock' },
-          }),
-      ),
+      throwError(() => new HttpErrorResponse({ status, error: body })),
     );
-
     component.submit();
+    return navigate;
+  };
 
-    expect(cart.itemsCount()).toBe(2);
-    expect(component.errorMsg()).toContain('Zaliha se promijenila');
-    expect(component.quoteService.canCheckout()).toBeFalse();
-    expect(component.quoteService.quote()).toBeNull();
+  const requoteAfterRejection = async (): Promise<void> => {
+    ordersApi.createOrderQuote.calls.reset();
+    turnstile.setToken('checkout', 'fresh-token');
+    TestBed.tick();
+    await new Promise<void>((resolve) => setTimeout(resolve, 220));
+    TestBed.tick();
+  };
+
+  const rejections: Array<[string, number, string, string]> = [
+    [
+      'a stock sentence with a raw decimal size',
+      400,
+      'Nedovoljna količina na zalihama za proizvod SKU: X, veličina: 43.3333333333333.',
+      'Nedovoljna količina na zalihama za proizvod SKU: X, veličina: 43 1/3.',
+    ],
+    [
+      'a size that is no longer available',
+      400,
+      'Odabrana veličina više nije dostupna.',
+      'Odabrana veličina više nije dostupna.',
+    ],
+    [
+      'a stock conflict with the plain text body the backend sends',
+      409,
+      'Data has been modified by another process. Please refresh and try again.',
+      'Zaliha se promijenila tokom naručivanja. Uredite korpu i ponovite obračun.',
+    ],
+    [
+      'a locked stock row answered with the backend sentence',
+      503,
+      'The product is currently being updated. Please try again in a few seconds.',
+      'Zalihe se trenutno ažuriraju. Pokušajte ponovo za nekoliko sekundi.',
+    ],
+  ];
+
+  for (const [name, status, body, message] of rejections) {
+    it(`stays on the page, keeps the cart, refreshes it and prices it again after ${name}`, async () => {
+      const navigate = rejectOrder(status, body);
+
+      expect(navigate).not.toHaveBeenCalled();
+      expect(cart.itemsCount()).toBe(2);
+      expect(component.errorMsg()).toBe(message);
+      expect(component.quoteService.canCheckout()).toBeFalse();
+      expect(component.quoteService.quote()).toBeNull();
+      expect(refresh.refresh).toHaveBeenCalledTimes(1);
+
+      await requoteAfterRejection();
+
+      expect(ordersApi.createOrderQuote).toHaveBeenCalledTimes(1);
+    });
+  }
+
+  it('still leaves for the error result page after a server error on the final order', () => {
+    const navigate = rejectOrder(500, 'boom');
+
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate.calls.mostRecent().args[1]).toEqual(
+      jasmine.objectContaining({ queryParams: { status: 'error' } }),
+    );
+    expect(refresh.refresh).not.toHaveBeenCalled();
   });
+
+  it('leaves for the error result page after a 503 with an HTML gateway body', () => {
+    const navigate = rejectOrder(503, '<html><body>503 Service Temporarily Unavailable</body></html>');
+
+    expect(navigate).toHaveBeenCalledTimes(1);
+    expect(navigate.calls.mostRecent().args[1]).toEqual(
+      jasmine.objectContaining({ queryParams: { status: 'error' } }),
+    );
+    expect(refresh.refresh).not.toHaveBeenCalled();
+  });
+
+  it('shows the standardized size in the order summary', () => {
+    addCartItem('size-attribute-a::43.3333333333333');
+    fixture.detectChanges();
+
+    const text = String(fixture.nativeElement.textContent);
+    expect(text).toContain('Veličina: 43 1/3');
+    expect(text).not.toContain('43.3333');
+  });
+
+  it('shows a note for a line that is no longer available', () => {
+    addCartItem();
+    cart.syncLines([{ id: 'size-attribute-a::M', unavailable: true }]);
+    fixture.detectChanges();
+
+    const row = fixture.nativeElement.querySelector('.sum-row.unavailable') as HTMLElement;
+    expect(row).not.toBeNull();
+    expect(row.textContent).toContain('Ova veličina više nije dostupna.');
+  });
+
+  it('refreshes the cart once on creation and again on window focus', () => {
+    expect(refresh.refresh).toHaveBeenCalledTimes(1);
+    addCartItem();
+
+    window.dispatchEvent(new Event('focus'));
+
+    expect(refresh.refresh).toHaveBeenCalledTimes(2);
+  });
+
   it('quotes a cart without a coupon and allows a valid final order with a fresh token', () => {
     addCartItem();
     component.form.patchValue({

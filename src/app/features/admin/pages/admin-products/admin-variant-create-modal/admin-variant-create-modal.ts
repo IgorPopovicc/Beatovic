@@ -27,6 +27,7 @@ import {
   catchError,
   forkJoin,
   Subject,
+  Subscription,
 } from 'rxjs';
 
 import { AdminProductsApi } from '../../../../../core/admin-api/admin-products-api';
@@ -37,19 +38,102 @@ import {
   Product,
 } from '../../../../../core/admin-api/admin-products.models';
 import { AdminAttributesApi } from '../../../../../core/admin-api/admin-attributes-api';
+import { adminApiErrorMessage } from '../../../../../core/admin-api/admin-api-error';
 import { colorSwatchLabel, parseColorSwatch } from '../../../../../shared/utils/color-swatch';
+import { compareSizeLabels, formatSizeLabel } from '../../../../../shared/utils/size-label';
 import { ProductVariantPriority } from '../../../../../shared/data/product-variant-priority';
 import { runtimeMediaUrl } from '../../../../../core/config/runtime-config.service';
+import { AdminSizeGroupLink } from '../admin-size-group-link/admin-size-group-link';
 
 type DropdownKey = 'color';
 
 type FileItem = { _id: string; file: File };
 type ProductVariantSummary = NonNullable<Product['variants']>[number];
+type SizeNote = { key: string; text: string };
+
+const SIZE_RELOAD_FAILED =
+  'Veličina je povezana, ali lista veličina nije osvježena. Zatvorite prozor i otvorite ga ponovo.';
+
+/** Label the customer sees for the group of a size, or null when the size has no group. */
+function sizeGroupLabel(option: AttributeValueDTO | null | undefined): string | null {
+  return (option?.filterGroupLabel ?? '').trim() || null;
+}
+
+function hasSizeGroup(option: AttributeValueDTO): boolean {
+  return !!(option.filterGroupId ?? '').trim() || sizeGroupLabel(option) !== null;
+}
+
+/** Puts equivalent spellings next to each other. Order only: one entry per original record. */
+function compareSizeOptions(a: AttributeValueDTO, b: AttributeValueDTO): number {
+  return (
+    compareSizeLabels(sizeGroupLabel(a) ?? a.value, sizeGroupLabel(b) ?? b.value) ||
+    a.value.localeCompare(b.value)
+  );
+}
+
+/**
+ * Ids of the original records worth offering a link for: no group yet, and another record reads
+ * as the same size. The formatter only decides where the action is shown.
+ */
+function linkableSizeIds(options: AttributeValueDTO[]): Set<string> {
+  const idsByLabel = new Map<string, string[]>();
+  for (const option of options) {
+    const label = sizeGroupLabel(option) ?? formatSizeLabel(option.value);
+    if (!label) continue;
+    const ids = idsByLabel.get(label);
+    if (ids) ids.push(option.id);
+    else idsByLabel.set(label, [option.id]);
+  }
+
+  const linkable = new Set<string>();
+  for (const option of options) {
+    if (hasSizeGroup(option)) continue;
+    const peers = idsByLabel.get(formatSizeLabel(option.value)) ?? [];
+    if (peers.some((id) => id !== option.id)) linkable.add(option.id);
+  }
+  return linkable;
+}
+
+function joinOriginals(originals: string[]): string {
+  if (originals.length < 2) return originals.join('');
+  return `${originals.slice(0, -1).join(', ')} i ${originals[originals.length - 1]}`;
+}
+
+/**
+ * One note per standard size chosen through more than one original record. That is allowed, but
+ * the stock sync can stop on it, so the administrator should see it.
+ */
+function equivalentSizeNotes(chosen: AttributeValueDTO[]): SizeNote[] {
+  const groups: { groupId: string; members: AttributeValueDTO[] }[] = [];
+
+  for (const option of chosen) {
+    const groupId = (option.filterGroupId ?? '').trim();
+    if (!groupId) continue;
+    // Compared only, never a key: a group id is also the id of a real size value.
+    const group = groups.find((entry) => entry.groupId === groupId);
+    if (group) group.members.push(option);
+    else groups.push({ groupId, members: [option] });
+  }
+
+  const notes: SizeNote[] = [];
+  for (const { members } of groups) {
+    if (members.length < 2) continue;
+    const label = members.map(sizeGroupLabel).find((text) => text !== null);
+    if (!label) continue;
+    notes.push({
+      key: members[0].id,
+      text: `Ista standardna veličina ${label} izabrana je kao ${joinOriginals(
+        members.map((member) => member.value),
+      )}. Zalihe se vode odvojeno za svaki zapis, a kupac vidi zbir.`,
+    });
+  }
+  return notes;
+}
 
 @Component({
   selector: 'app-admin-variant-create-modal',
   standalone: true,
-  imports: [CommonModule, ReactiveFormsModule],
+  imports: [CommonModule, ReactiveFormsModule, AdminSizeGroupLink],
   templateUrl: './admin-variant-create-modal.html',
   styleUrl: './admin-variant-create-modal.scss',
 })
@@ -61,6 +145,7 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
   private readonly document = inject(DOCUMENT);
   private readonly selectedProductRequests = new Subject<Product>();
   private bodyOverflowBeforeOpen = '';
+  private sizeReload: Subscription | null = null;
 
   @Output() closed = new EventEmitter<void>();
   @Output() created = new EventEmitter<void>();
@@ -97,6 +182,20 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
   readonly genderOptions = signal<AttributeValueDTO[]>([]);
 
   readonly selectedSizes = signal<Record<string, { value: string; qty: number }>>({});
+
+  // One entry per original record, keyed and tracked by its own value id.
+  readonly sortedSizeOptions = computed(() => [...this.sizeOptions()].sort(compareSizeOptions));
+
+  readonly equivalentSizeNotes = computed(() => {
+    const selected = this.selectedSizes();
+    return equivalentSizeNotes(this.sortedSizeOptions().filter((option) => !!selected[option.id]));
+  });
+
+  private readonly linkableSizeIds = computed(() => linkableSizeIds(this.sizeOptions()));
+
+  /** The size being linked to a standard group. The link dialog exists only while this is set. */
+  readonly linkTarget = signal<AttributeValueDTO | null>(null);
+  readonly sizeReloadError = signal<string | null>(null);
 
   readonly files = signal<FileItem[]>([]);
   readonly fileError = signal<string | null>(null);
@@ -406,6 +505,43 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
     return false;
   }
 
+  /** Group label to show next to the original, or null when it would only repeat the original. */
+  sizeGroupHint(option: AttributeValueDTO): string | null {
+    const label = sizeGroupLabel(option);
+    return label && label !== String(option.value ?? '').trim() ? label : null;
+  }
+
+  isSizeLinkable(option: AttributeValueDTO): boolean {
+    return this.linkableSizeIds().has(option.id);
+  }
+
+  openSizeLink(option: AttributeValueDTO): void {
+    this.sizeReloadError.set(null);
+    this.linkTarget.set(option);
+  }
+
+  closeSizeLink(): void {
+    this.linkTarget.set(null);
+  }
+
+  onSizeLinked(): void {
+    this.linkTarget.set(null);
+
+    const sizeAttrId = this.sizeAttr()?.id;
+    if (!sizeAttrId) return;
+
+    // Only the size list is replaced. Selections and typed quantities are keyed by original value
+    // id, so they stay as they are.
+    this.sizeReload?.unsubscribe();
+    this.sizeReload = this.attrApi
+      .getAttributeValues(sizeAttrId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (sizes) => this.sizeOptions.set(sizes ?? []),
+        error: () => this.sizeReloadError.set(SIZE_RELOAD_FAILED),
+      });
+  }
+
   onFilesSelected(ev: Event): void {
     const input = ev.target as HTMLInputElement;
     const list = input.files;
@@ -545,18 +681,18 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
           this.created.emit();
         },
         error: (err) => {
-          const msg =
+          // The backend says which size or SKU it rejected. The status text is only a fallback.
+          const fallback =
             err?.status === 400
               ? 'Validacija nije prošla. Provjerite polja i pokušajte ponovo.'
-              : err?.status === 401 || err?.status === 403
-                ? 'Nemate dozvolu (provjeri admin token / role).'
-                : 'Greška pri snimanju modela. Pokušajte ponovo.';
-          this.submitError.set(msg);
+              : 'Greška pri snimanju modela. Pokušajte ponovo.';
+          this.submitError.set(adminApiErrorMessage(err, fallback));
         },
       });
   }
 
   onOverlayMouseDown(): void {
+    if (this.linkTarget()) return;
     this.close();
   }
 
@@ -576,6 +712,8 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
 
   @HostListener('document:keydown.escape')
   onEsc(): void {
+    // The link dialog on top owns Escape. This modal must stay open under it.
+    if (this.linkTarget()) return;
     if (this.colorOpen()) {
       this.closeAllDropdowns();
       return;
@@ -589,10 +727,6 @@ export class AdminVariantCreateModal implements OnInit, OnDestroy {
 
   colorLabel(v: string): string {
     return colorSwatchLabel(v);
-  }
-
-  optionLabel(option: AttributeValueDTO): string {
-    return String(option.displayValue ?? option.value ?? '').trim();
   }
 
   variantImageUrl(variant: ProductVariantSummary): string | null {

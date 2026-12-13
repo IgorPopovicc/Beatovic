@@ -1,4 +1,5 @@
 import {
+  HttpContextToken,
   HttpErrorResponse,
   HttpEvent,
   HttpInterceptorFn,
@@ -11,6 +12,12 @@ import { isRuntimeApiUrl } from '../config/runtime-config.service';
 import { BackendStatusService } from './backend-status.service';
 
 const RETRYABLE_OUTAGE_STATUSES = new Set([0, 500, 502, 503, 504]);
+
+/**
+ * Marks a request whose failure says nothing about the page the customer is on, such as a
+ * background check of one product. It never raises the outage screen.
+ */
+export const BACKGROUND_REQUEST = new HttpContextToken<boolean>(() => false);
 
 function isMonitoredApiRequest(method: string, url: string): boolean {
   if (!isRuntimeApiUrl(url)) return false;
@@ -47,7 +54,8 @@ function isHttpResponse(event: HttpEvent<unknown>): event is HttpResponse<unknow
 
 export const backendFallbackInterceptor: HttpInterceptorFn = (req, next) => {
   const backendStatus = inject(BackendStatusService);
-  const monitored = isMonitoredApiRequest(req.method, req.url);
+  const monitored =
+    !req.context.get(BACKGROUND_REQUEST) && isMonitoredApiRequest(req.method, req.url);
 
   return next(req).pipe(
     tap((event) => {

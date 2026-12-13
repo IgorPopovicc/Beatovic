@@ -5,7 +5,11 @@ import { catchError, map } from 'rxjs/operators';
 
 import { runtimeApiUrl } from '../config/runtime-config.service';
 import { AuthService } from '../auth/auth.service';
-import { AttributeDTO, AttributeValueDTO } from './admin-products.models';
+import {
+  AssignSizeFilterGroupDTO,
+  AttributeDTO,
+  AttributeValueDTO,
+} from './admin-products.models';
 
 type RawAttributeDTO = Partial<AttributeDTO> & {
   id?: string;
@@ -50,7 +54,12 @@ function normalizeAttributeValue(raw: RawAttributeValueDTO): AttributeValueDTO |
       }
     : null;
 
-  return { id, value, displayValue, parent };
+  // Group fields pass through untouched. `value` stays the original record: this normalizer also
+  // serves colours and genders, and administrators must see sizes exactly as they are stored.
+  const filterGroupId = String(raw?.filterGroupId ?? '').trim() || null;
+  const filterGroupLabel = String(raw?.filterGroupLabel ?? '').trim() || null;
+
+  return { id, value, displayValue, parent, filterGroupId, filterGroupLabel };
 }
 
 @Injectable({ providedIn: 'root' })
@@ -101,6 +110,40 @@ export class AdminAttributesApi {
       ),
       catchError((err) => {
         console.error('[AdminAttributesApi] getAttributeValues failed:', err);
+        return throwError(() => err);
+      }),
+    );
+  }
+
+  /**
+   * Links a size value to the standardized group of an equivalent value. The backend cannot undo
+   * the link, move a value to another group or rename a group afterwards.
+   */
+  assignSizeFilterGroup(
+    valueId: string,
+    body: AssignSizeFilterGroupDTO,
+  ): Observable<AttributeValueDTO | null> {
+    const token = this.auth.accessToken();
+    if (!token) return throwError(() => new Error('Nema tokena. Prijavite se kao admin.'));
+
+    const headers = new HttpHeaders({
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/json',
+    });
+
+    const url = runtimeApiUrl(
+      `/attributes/admin/values/${encodeURIComponent(valueId)}/filter-group`,
+    );
+    const label = String(body.label ?? '').trim();
+    const payload: AssignSizeFilterGroupDTO = {
+      referenceValueId: body.referenceValueId,
+      ...(label ? { label } : {}),
+    };
+
+    return this.http.put<RawAttributeValueDTO | null>(url, payload, { headers }).pipe(
+      map((item) => (item ? normalizeAttributeValue(item) : null)),
+      catchError((err) => {
+        console.error('[AdminAttributesApi] assignSizeFilterGroup failed:', err);
         return throwError(() => err);
       }),
     );

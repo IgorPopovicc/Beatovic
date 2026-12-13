@@ -335,18 +335,31 @@
                     <div class="hint">Nema učitanih veličina.</div>
                   } @else {
                     <div class="sizes-grid">
-                      @for (s of sizeOptions(); track s.id) {
+                      @for (s of sortedSizeOptions(); track s.id) {
                         <div class="size-item">
-                          <label class="chk">
-                            <input
-                              type="checkbox"
-                              [checked]="isSizeSelected(s.id)"
-                              (change)="
-                                toggleSize(s.id, optionLabel(s), $any($event.target).checked)
-                              "
-                            />
-                            <span class="lbl">{{ optionLabel(s) }}</span>
-                          </label>
+                          <div class="size-head row-between">
+                            <label class="chk">
+                              <input
+                                type="checkbox"
+                                [checked]="isSizeSelected(s.id)"
+                                (change)="toggleSize(s.id, s.value, $any($event.target).checked)"
+                              />
+                              <span class="lbl">{{ s.value }}</span>
+                              @if (sizeGroupHint(s); as hint) {
+                                <span class="t size-group-badge">kupac vidi: {{ hint }}</span>
+                              }
+                            </label>
+
+                            @if (isSizeLinkable(s)) {
+                              <button
+                                type="button"
+                                class="badge size-link-btn"
+                                (click)="openSizeLink(s); $event.stopPropagation()"
+                              >
+                                Poveži
+                              </button>
+                            }
+                          </div>
 
                           @if (isSizeSelected(s.id)) {
                             <input
@@ -362,6 +375,14 @@
                         </div>
                       }
                     </div>
+
+                    @for (note of equivalentSizeNotes(); track note.key) {
+                      <div class="hint size-equivalent-note" role="status">{{ note.text }}</div>
+                    }
+
+                    @if (sizeReloadError(); as reloadError) {
+                      <div class="field-err" role="alert">{{ reloadError }}</div>
+                    }
 
                     @if (sizesInvalid()) {
                       <div class="field-err">
@@ -425,7 +446,7 @@
                 </div>
 
                 @if (submitError()) {
-                  <div class="error">{{ submitError() }}</div>
+                  <div class="error" role="alert">{{ submitError() }}</div>
                 }
 
                 <footer class="actions">
@@ -453,3 +474,12 @@
     </div>
   </div>
 </div>
+
+@if (linkTarget(); as target) {
+  <app-admin-size-group-link
+    [value]="target"
+    [options]="sizeOptions()"
+    (linked)="onSizeLinked()"
+    (closed)="closeSizeLink()"
+  />
+}

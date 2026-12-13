@@ -303,7 +303,7 @@
         <p class="muted">Cijene pojedinačnih stavki su informativne. Ukupan iznos potvrđuje se obračunom korpe.</p>
         <div class="sum-list">
           @for (it of items(); track it.id) {
-            <div class="sum-row">
+            <div class="sum-row" [class.unavailable]="it.unavailable">
               <div class="sum-left">
                 <div class="thumb">
                   <app-product-image
@@ -318,9 +318,14 @@
                 <div class="meta">
                   <div class="name">{{ it.name }}</div>
                   @if (it.size) {
-                    <div class="muted sm">Veličina: {{ it.size }}</div>
+                    <div class="muted sm">Veličina: {{ sizeLabel(it.size) }}</div>
                   }
                   <div class="muted sm">Količina: {{ it.qty }}</div>
+                  @if (it.unavailable) {
+                    <div class="stock-warning" role="status">Ova veličina više nije dostupna.</div>
+                  } @else if (it.maxQty != null && it.qty > it.maxQty) {
+                    <div class="stock-warning" role="status">Na stanju: {{ it.maxQty }}.</div>
+                  }
 
                 </div>
               </div>

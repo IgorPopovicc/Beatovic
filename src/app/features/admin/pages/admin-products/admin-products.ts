@@ -81,9 +81,13 @@ export class AdminProducts {
   readonly deleteMessage = computed(() => {
     const st = this.deleteState();
     if (!st) return '';
+    // The backend deactivates every size assignment on delete, also one an active order uses.
+    const warning =
+      'Brisanje gasi i sve dodjele veličina; aktivne narudžbe koje ih koriste kasnije se možda ' +
+      'neće moći otkazati ili izmijeniti.';
     return st.type === 'variant'
-      ? `Želite li obrisati model “${st.name}”?`
-      : `Želite li obrisati proizvod “${st.name}”?`;
+      ? `Želite li obrisati model “${st.name}”? ${warning}`
+      : `Želite li obrisati proizvod “${st.name}”? ${warning}`;
   });
 
   readonly query = toSignal(

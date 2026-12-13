@@ -683,6 +683,10 @@
   color: rgba(17, 17, 17, 0.85);
   font-size: 13px;
 }
+/* The link action is a button dressed as .badge, which has no pointer of its own. */
+.size-link-btn {
+  cursor: pointer;
+}
 .qty {
   height: 40px;
   border-radius: 12px;

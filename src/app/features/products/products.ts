@@ -19,7 +19,7 @@ import {
   RouterLink,
   Scroll,
 } from '@angular/router';
-import { EMPTY, Subscription, combineLatest, forkJoin, of } from 'rxjs';
+import { EMPTY, Observable, Subscription, combineLatest, forkJoin, of } from 'rxjs';
 import { catchError, map, switchMap } from 'rxjs/operators';
 
 import { ProductsApiService } from '../../core/api/products-api.service';
@@ -35,6 +35,7 @@ import { CatalogApiService } from '../../core/api/catalog-api.sevice';
 import { fromSlug, toLabel, toSlug } from '../../core/api/catalog-slug';
 import { SeoService } from '../../core/seo/seo.service';
 import { colorSwatchLabel, parseColorSwatch } from '../../shared/utils/color-swatch';
+import { compareSizeLabels, formatSizeLabel } from '../../shared/utils/size-label';
 import { CategoryVisibilityService } from '../../core/api/category-visibility.service';
 
 type SortKey = 'preporucujemo' | 'naziv_az' | 'naziv_za' | 'cijena_rastuce' | 'cijena_opadajuce';
@@ -49,6 +50,9 @@ type FilterOption = {
 };
 
 type ColorFilterOption = FilterOption & { background: string };
+
+// One size pill can stand for several API options that share a standard label.
+type SizeFilterOption = FilterOption & { ids: string[] };
 
 type CategoryNavigationOption = FilterOption & { link: string };
 
@@ -68,7 +72,8 @@ type RouteContext = {
   rawCategoryChildren: ApiCategoryValue[];
   categoryChildLinkPrefix: string;
   // API display names (with diacritics) for the heading and title; slugs are the fallback.
-  labels?: { gender?: string; category?: string; subcategory?: string };
+  // `pinned` names the category value a brand or sport link fixed on the all-products page.
+  labels?: { gender?: string; category?: string; subcategory?: string; pinned?: string };
 };
 
 type RouteResolution =
@@ -120,6 +125,9 @@ export function visiblePageRange(
   return Array.from({ length: visibleCount }, (_, index) => start + index);
 }
 
+/** Shape of a category id. Anything else in a filter taken from the URL is not looked up. */
+const CATEGORY_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
 @Component({
   selector: 'app-products',
   standalone: true,
@@ -170,7 +178,7 @@ export class Products implements OnInit, OnDestroy {
     }
 
     if (this.isAllProductsMode()) {
-      return 'Svi proizvodi';
+      return this.currentContext()?.labels?.pinned || 'Svi proizvodi';
     }
 
     const labels = this.currentContext()?.labels;
@@ -265,20 +273,33 @@ export class Products implements OnInit, OnDestroy {
     return !!context?.parentCategoryValue && context.rawCategoryChildren.length > 0;
   });
 
-  availableSizes = computed<FilterOption[]>(() => {
+  availableSizes = computed<SizeFilterOption[]>(() => {
     const group = this.sizeAttributeGroup();
     if (!group?.values?.length) return [];
 
     const selected = this.selectedAttributeValueIds(group.id);
-    return group.values
-      .map((v) => ({
-        id: v.id,
-        label: String(v.displayValue ?? v.value ?? '').trim(),
-        count: Number(v.count ?? 0),
-        selected: v.alreadySelected ?? selected.has(v.id),
-      }))
-      .filter((v) => !!v.label)
-      .sort((a, b) => this.smartSizeCompare(a.label, b.label));
+    // The API sends one option per size group. A spelling it has not grouped (43,1/3 or
+    // 44.6666666666667) arrives as its own option: it gets the standard label here and joins the
+    // pill that already carries that label.
+    const byLabel = new Map<string, SizeFilterOption>();
+    for (const v of group.values) {
+      const label = formatSizeLabel(v.displayValue ?? v.value);
+      if (!label) continue;
+
+      const isSelected = v.alreadySelected ?? selected.has(v.id);
+      const count = Number(v.count ?? 0);
+      const existing = byLabel.get(label);
+      if (existing) {
+        existing.ids.push(v.id);
+        existing.selected = existing.selected || isSelected;
+        // A count is the number of distinct variants and two options can share variants.
+        existing.count = Math.max(existing.count, count);
+      } else {
+        byLabel.set(label, { id: v.id, ids: [v.id], label, count, selected: isSelected });
+      }
+    }
+
+    return [...byLabel.values()].sort((a, b) => compareSizeLabels(a.label, b.label));
   });
 
   availableColors = computed<ColorFilterOption[]>(() => {
@@ -420,24 +441,31 @@ export class Products implements OnInit, OnDestroy {
           }
 
           if (!genderSlug && !categorySlug && !subcategorySlug) {
-            return of<RouteResolution>({
-              ok: true,
-              context: {
-                genderSlug,
-                categorySlug,
-                subcategorySlug,
-                searchQuery: '',
-                searchMode: false,
-                forceSale,
-                initialCategoryFilters: {},
-                initialAttributeFilters: {},
-                categoryFilters: {},
-                categoryCategoryId: null,
-                parentCategoryValue: null,
-                rawCategoryChildren: [],
-                categoryChildLinkPrefix: '',
-              },
-            });
+            // A brand or sport link pins its category value through `icf`. The heading names it,
+            // so that the page says what it lists instead of "Svi proizvodi".
+            return this.pinnedCategoryLabel(queryParams.get('icf')).pipe(
+              map(
+                (pinned): RouteResolution => ({
+                  ok: true,
+                  context: {
+                    genderSlug,
+                    categorySlug,
+                    subcategorySlug,
+                    searchQuery: '',
+                    searchMode: false,
+                    forceSale,
+                    initialCategoryFilters: {},
+                    initialAttributeFilters: {},
+                    categoryFilters: {},
+                    categoryCategoryId: null,
+                    parentCategoryValue: null,
+                    rawCategoryChildren: [],
+                    categoryChildLinkPrefix: '',
+                    ...(pinned ? { labels: { pinned } } : {}),
+                  },
+                }),
+              ),
+            );
           }
 
           if (sectionSlug) {
@@ -733,13 +761,26 @@ export class Products implements OnInit, OnDestroy {
     });
   }
 
-  toggleSize(valueId: string): void {
+  toggleSize(option: SizeFilterOption): void {
     const group = this.sizeAttributeGroup();
     if (!group?.id) return;
 
     this.patchRequestState((prev) => {
       const current = new Set(prev.attributeFilters[group.id] ?? []);
-      current.has(valueId) ? current.delete(valueId) : current.add(valueId);
+      // Every id behind the pill is switched together, so the pill is either fully on or off.
+      const held = option.ids.filter((id) => current.has(id));
+      if (!option.selected && held.length === 0) {
+        option.ids.forEach((id) => current.add(id));
+      } else if (held.length > 0) {
+        held.forEach((id) => current.delete(id));
+      } else {
+        // The API marked the pill as selected through an id that is not an option any more: a
+        // link saved before sizes were grouped carries the id of a single spelling. Drop such ids.
+        const optionIds = new Set(this.availableSizes().flatMap((size) => size.ids));
+        for (const id of current) {
+          if (!optionIds.has(id)) current.delete(id);
+        }
+      }
 
       const attributeFilters = { ...prev.attributeFilters };
       if (current.size > 0) {
@@ -1175,10 +1216,12 @@ export class Products implements OnInit, OnDestroy {
   private applySeo(genderSlug: string, categorySlug: string, subcategorySlug = ''): void {
     const path = this.currentPath();
     if (!genderSlug && !categorySlug) {
+      const pinned = this.currentContext()?.labels?.pinned;
       this.seo.setPage({
-        title: 'Svi proizvodi | Planeta',
-        description:
-          'Pregled kompletne ponude uz filtere po brendu, veličini i cijeni u Planeta webshopu.',
+        title: pinned ? `${pinned} | Planeta` : 'Svi proizvodi | Planeta',
+        description: pinned
+          ? `Pregled ponude za ${pinned} uz filtere po veličini i cijeni u Planeta webshopu.`
+          : 'Pregled kompletne ponude uz filtere po brendu, veličini i cijeni u Planeta webshopu.',
         path,
         ogType: 'website',
       });
@@ -1278,21 +1321,47 @@ export class Products implements OnInit, OnDestroy {
     return mapVariantToProductCard(v);
   }
 
+  /** Display names of the category values pinned by `icf`, e.g. "ADIDAS" for a brand link. */
+  private pinnedCategoryLabel(rawFilters: string | null): Observable<string> {
+    // `icf` comes from the URL and its keys end up in a request path: only ids are looked up,
+    // and only as many groups as a heading can name.
+    const groups = Object.entries(this.decodeFilterMap(rawFilters)).filter(([categoryId]) =>
+      CATEGORY_ID.test(categoryId),
+    );
+    if (!groups.length || groups.length > 3) return of('');
+
+    return forkJoin(
+      groups.map(([categoryId, valueIds]) =>
+        this.catalogApi.getCategoryValues(categoryId).pipe(
+          map((values) =>
+            valueIds.flatMap((valueId) => {
+              const value = values.find((item) => item.id === valueId);
+              if (!value) return [];
+              const label = String(value.displayValue ?? '').trim() || toLabel(value.value);
+              return label ? [label] : [];
+            }),
+          ),
+          // The heading is a nicety: without a name the page still lists the pinned products.
+          catchError(() => of<string[]>([])),
+        ),
+      ),
+    ).pipe(
+      map((labels) => {
+        const unique = new Map<string, string>();
+        for (const label of labels.flat()) {
+          const key = this.normalizeKey(label);
+          if (!unique.has(key)) unique.set(key, label);
+        }
+        // More than a few pinned values do not make a readable heading.
+        return unique.size > 0 && unique.size <= 3 ? [...unique.values()].join(', ') : '';
+      }),
+    );
+  }
+
   private displayLabel(value: ApiCategoryValue | null | undefined, slug: string): string {
     const display = String(value?.displayValue ?? '').trim();
     if (!display) return slug ? toLabel(fromSlug(slug)) : '';
     return display.charAt(0).toLocaleUpperCase('bs') + display.slice(1).toLocaleLowerCase('bs');
-  }
-
-  private smartSizeCompare(a: string, b: string): number {
-    const na = Number(a);
-    const nb = Number(b);
-    const aNum = !Number.isNaN(na);
-    const bNum = !Number.isNaN(nb);
-    if (aNum && bNum) return na - nb;
-    if (aNum) return -1;
-    if (bNum) return 1;
-    return a.localeCompare(b);
   }
 
   private normalizeKey(value: unknown): string {

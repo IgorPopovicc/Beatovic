@@ -5,6 +5,7 @@ import { provideZonelessChangeDetection } from '@angular/core';
 import { ProductsApiService } from './products-api.service';
 import { Variant } from './catalog.models';
 import { hasProductStock } from './product-stock';
+import { BACKGROUND_REQUEST } from '../system/backend-fallback.interceptor';
 
 const variant = (id: string, quantity: number): Variant => ({
   id, productName: 'Proizvod', finalPrice: 100,
@@ -61,5 +62,37 @@ describe('ProductsApiService storefront stock', () => {
     http.expectOne('/api/products/variants/available/details').flush(variant('available', 1));
     http.expectOne('/api/products/variants/empty/details').flush(variant('empty', 0));
     http.expectOne('/api/products/variants/deleted/details').flush('', { status: 404, statusText: 'Not Found' });
+  });
+  describe('getVariantSizes', () => {
+    it('returns zero-stock sizes without a stock gate', () => {
+      let sizes: unknown;
+      api.getVariantSizes('empty').subscribe((result) => (sizes = result));
+      http.expectOne('/api/products/variants/empty/details').flush(variant('empty', 0));
+
+      expect(sizes).toEqual([{ id: 'size-id', label: 'M', quantity: 0 }]);
+    });
+
+    it('emits null for a model that is gone', () => {
+      let sizes: unknown = 'unset';
+      api.getVariantSizes('gone').subscribe((result) => (sizes = result));
+      http.expectOne('/api/products/variants/gone/details').flush('', { status: 404, statusText: 'Not Found' });
+
+      expect(sizes).toBeNull();
+    });
+
+    it('marks its request as a background request', () => {
+      api.getVariantSizes('x').subscribe();
+      const request = http.expectOne('/api/products/variants/x/details');
+      expect(request.request.context.get(BACKGROUND_REQUEST)).toBeTrue();
+      request.flush(variant('x', 1));
+    });
+
+    it('errors on a server failure', () => {
+      let status = 0;
+      api.getVariantSizes('x').subscribe({ error: (error) => (status = error.status) });
+      http.expectOne('/api/products/variants/x/details').flush('boom', { status: 500, statusText: 'Error' });
+
+      expect(status).toBe(500);
+    });
   });
 });

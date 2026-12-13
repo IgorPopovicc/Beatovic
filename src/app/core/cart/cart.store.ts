@@ -2,6 +2,7 @@
 import { Injectable, PLATFORM_ID, computed, effect, inject, signal } from '@angular/core';
 import { isPlatformBrowser } from '@angular/common';
 import { APP_CURRENCY_CODE, normalizeCurrencyCode } from '../../shared/utils/currency';
+import { formatSizeLabel } from '../../shared/utils/size-label';
 
 export interface CartMoney {
   amount: number;
@@ -37,8 +38,29 @@ export interface CartItem {
   qty: number;
   maxQty?: number | null;
 
+  /** The catalogue no longer sells this size, or it is sold out. Such a line cannot be ordered. */
+  unavailable?: boolean;
+
   // optional for routing
   slug?: string;
+}
+
+/** What the catalogue says about one cart line right now. */
+export interface CartLineSync {
+  /** Id of the line as it is in the cart. */
+  id: string;
+  /** Set when the size is now ordered under another assignment id. */
+  nextId?: string;
+  size?: string | null;
+  maxQty?: number | null;
+  unavailable: boolean;
+}
+
+/** Id of the size assignment a cart line is ordered with. */
+export function cartLineAssignmentId(lineId: string): string {
+  return String(lineId ?? '')
+    .split('::')[0]
+    .trim();
 }
 
 export interface CartAddEvent {
@@ -152,6 +174,56 @@ export class CartStore {
 
   remove(id: string): void {
     this._items.set(this._items().filter((x) => x.id !== id));
+  }
+
+  /**
+   * Brings the lines in step with the catalogue: the id a size is ordered with, its label, its
+   * stock and whether it can still be bought. Quantities are left as the customer set them.
+   * Returns true when a line changed; an unchanged cart is not written, so that callers which
+   * re-price on every cart change are not triggered for nothing.
+   */
+  syncLines(updates: CartLineSync[]): boolean {
+    const byId = new Map(updates.map((update) => [update.id, update] as const));
+    let changed = false;
+    const next: CartItem[] = [];
+
+    for (const item of this._items()) {
+      const update = byId.get(item.id);
+      let line = item;
+
+      if (update) {
+        const id = this.normalizeText(update.nextId) || item.id;
+        const size = update.size === undefined ? item.size : this.normalizeSize(update.size);
+        const maxQty = update.maxQty === undefined ? item.maxQty : this.parseMaxQty(update.maxQty);
+        const unavailable = update.unavailable;
+
+        if (
+          id !== item.id ||
+          (size ?? null) !== (item.size ?? null) ||
+          (maxQty ?? null) !== (item.maxQty ?? null) ||
+          unavailable !== !!item.unavailable
+        ) {
+          line = { ...item, id, size };
+          if (maxQty != null) line.maxQty = maxQty;
+          else delete line.maxQty;
+          if (unavailable) line.unavailable = true;
+          else delete line.unavailable;
+          changed = true;
+        }
+      }
+
+      // Two lines can now point at the same assignment (an old spelling and the standard label).
+      const twin = next.findIndex((other) => other.id === line.id);
+      if (twin >= 0) {
+        next[twin] = { ...next[twin], qty: next[twin].qty + line.qty };
+        changed = true;
+      } else {
+        next.push(line);
+      }
+    }
+
+    if (changed) this._items.set(next);
+    return changed;
   }
 
   clear(): void {
@@ -297,23 +369,27 @@ export class CartStore {
   }
 
   private dedupKey(item: CartItem): string {
-    const size = this.extractNormalizedSize(item);
+    // Compared by standard label, so a line saved under an old spelling (43.3333333333333) and
+    // the same size added again (43 1/3) stay one line.
+    const size = formatSizeLabel(this.extractNormalizedSize(item));
     const variantKey =
       this.normalizeOptionalText(item.productId) ??
       this.normalizeOptionalText(item.sku) ??
       this.normalizeOptionalText(this.legacyVariantHintFromId(item.id));
 
     if (!variantKey) return '';
-    return `${variantKey}::${size ?? ''}`;
+    return `${variantKey}::${size}`;
   }
 
   private mergeItemMeta(existing: CartItem, incoming: CartItem): CartItem {
     const incomingMaxQty = this.parseMaxQty(incoming.maxQty);
     const existingMaxQty = this.parseMaxQty(existing.maxQty);
     const mergedMaxQty = incomingMaxQty ?? existingMaxQty;
+    // Adding the size again comes from fresh catalogue data, so an old "unavailable" mark goes.
+    const { unavailable: _stale, ...known } = existing;
 
     return {
-      ...existing,
+      ...known,
       ...incoming,
       id: this.normalizeText(incoming.id) || this.normalizeText(existing.id),
       productId:

@@ -2,7 +2,9 @@ import { HttpErrorResponse, provideHttpClient, withInterceptors } from '@angular
 import { HttpTestingController, provideHttpClientTesting } from '@angular/common/http/testing';
 import { provideZonelessChangeDetection } from '@angular/core';
 import { TestBed } from '@angular/core/testing';
-import { CartQuoteService } from './cart-quote.service';
+import { of } from 'rxjs';
+import { CartQuoteService, cartRejectionMessage } from './cart-quote.service';
+import { CartRefreshService } from './cart-refresh.service';
 import { CartItem } from './cart.store';
 import { TurnstileTokenService } from '../security/turnstile-token.service';
 import { turnstileInterceptor } from '../security/turnstile.interceptor';
@@ -12,6 +14,7 @@ describe('CartQuoteService', () => {
   let service: CartQuoteService;
   let http: HttpTestingController;
   let tokens: TurnstileTokenService;
+  let refresh: jasmine.SpyObj<CartRefreshService>;
   const item: CartItem = {
     id: '3f5b3dc6-cd77-4c61-bdb8-6646a5a9e5f8::XL',
     productId: '438c5c58-fe44-4778-804b-d2fb2a79eb4b',
@@ -26,7 +29,10 @@ describe('CartQuoteService', () => {
   };
 
   beforeEach(() => {
+    refresh = jasmine.createSpyObj('CartRefreshService', ['refresh']);
+    refresh.refresh.and.returnValue(of(false));
     TestBed.configureTestingModule({ providers: [
+      { provide: CartRefreshService, useValue: refresh },
       provideZonelessChangeDetection(),
       provideHttpClient(withInterceptors([turnstileInterceptor])), provideHttpClientTesting(),
       CartQuoteService,
@@ -152,5 +158,177 @@ describe('CartQuoteService', () => {
     }
     http.expectNone('/api/orders/quote');
     expect(service.canCheckout()).toBeFalse();
+  });
+  const STOCK = 'Nedovoljna količina na zalihama za proizvod SKU: ABC, veličina: 43.3333333333333.';
+  const UNAVAILABLE = 'Neke stavke više nisu dostupne. Uklonite ih iz korpe da biste nastavili.';
+  const bad = (body: unknown, status = 400) => new HttpErrorResponse({ error: body, status });
+
+  describe('unavailable lines', () => {
+    it('scheduleValidation sets the error and sends nothing', async () => {
+      service.scheduleValidation([item, { ...item, id: 'z::M', unavailable: true }]);
+      await settle();
+
+      expect(service.error()).toBe(UNAVAILABLE);
+      expect(service.canCheckout()).toBeFalse();
+      http.expectNone('/api/orders/quote');
+    });
+
+    it('validateNow errors with the same message and sends nothing', () => {
+      let failed = false;
+      service.validateNow([{ ...item, unavailable: true }]).subscribe({ error: () => (failed = true) });
+
+      expect(failed).toBeTrue();
+      expect(service.error()).toBe(UNAVAILABLE);
+      http.expectNone('/api/orders/quote');
+    });
+  });
+
+  describe('rejections', () => {
+    it('a stock rejection sets the standardized text and refreshes the cart once', () => {
+      service.validateNow([item]).subscribe({ error: () => undefined });
+      http.expectOne('/api/orders/quote').flush(STOCK, { status: 400, statusText: 'Bad Request' });
+
+      expect(service.error()).toBe('Nedovoljna količina na zalihama za proizvod SKU: ABC, veličina: 43 1/3.');
+      expect(refresh.refresh).toHaveBeenCalledTimes(1);
+    });
+
+    it('a coupon rejection does not refresh the cart', () => {
+      service.validateNow([item]).subscribe({ error: () => undefined });
+      http.expectOne('/api/orders/quote').flush('Kupon ne postoji ili više nije aktivan.', { status: 400, statusText: 'Bad Request' });
+
+      expect(refresh.refresh).not.toHaveBeenCalled();
+    });
+
+    for (const status of [403, 500]) {
+      it(`HTTP ${status} does not refresh the cart`, () => {
+        service.validateNow([item]).subscribe({ error: () => undefined });
+        http.expectOne('/api/orders/quote').flush('x', { status, statusText: 'Error' });
+
+        expect(refresh.refresh).not.toHaveBeenCalled();
+      });
+    }
+
+    const reject = (): void => {
+      service.validateNow([item]).subscribe({ error: () => undefined });
+      http.expectOne('/api/orders/quote').flush(STOCK, { status: 400, statusText: 'Bad Request' });
+    };
+
+    it('keeps the error and asks nothing for the same items without retry', async () => {
+      reject();
+      const message = service.error();
+      tokens.setToken('checkout', 'next');
+
+      service.scheduleValidation([item]);
+      await settle();
+
+      expect(service.error()).toBe(message);
+      http.expectNone('/api/orders/quote');
+    });
+
+    it('keeps the error when only maxQty or unavailable of a line changed', async () => {
+      reject();
+      const message = service.error();
+      tokens.setToken('checkout', 'next');
+
+      service.scheduleValidation([{ ...item, maxQty: 2 }]);
+      service.scheduleValidation([{ ...item, unavailable: true }]);
+      await settle();
+
+      expect(service.error()).toBe(message);
+      http.expectNone('/api/orders/quote');
+    });
+
+    it('asks again with retry', async () => {
+      reject();
+      tokens.setToken('checkout', 'next');
+
+      service.scheduleValidation([item], {}, true);
+      await settle();
+
+      http.expectOne('/api/orders/quote').flush(quote);
+      expect(service.error()).toBeNull();
+    });
+
+    it('asks again when the quantity changed', async () => {
+      reject();
+      tokens.setToken('checkout', 'next');
+
+      service.scheduleValidation([{ ...item, qty: 2 }]);
+      await settle();
+
+      expect(http.expectOne('/api/orders/quote').request.body.orderItems[0].quantity).toBe(2);
+    });
+  });
+
+  it('sends the part before the separator, also for two lines of one assignment', () => {
+    service.validateNow([
+      { ...item, id: 'same::40', size: '40' },
+      { ...item, id: 'same::41', size: '41', qty: 2 },
+    ]).subscribe();
+    const request = http.expectOne('/api/orders/quote');
+
+    expect(request.request.body.orderItems).toEqual([
+      { sizeVariantAttributeId: 'same', quantity: 1 },
+      { sizeVariantAttributeId: 'same', quantity: 2 },
+    ]);
+    request.flush(quote);
+  });
+
+  describe('quote answered with 503', () => {
+    it('does not refresh the cart and shows the generic message', () => {
+      service.validateNow([item]).subscribe({ error: () => undefined });
+      http.expectOne('/api/orders/quote').flush(
+        'The product is currently being updated. Please try again in a few seconds.',
+        { status: 503, statusText: 'Service Unavailable' });
+
+      expect(refresh.refresh).not.toHaveBeenCalled();
+      expect(service.error()).toBe('Trenutno nije moguće provjeriti dostupnost i obračun korpe. Pokušajte ponovo.');
+    });
+  });
+
+  describe('cartRejectionMessage', () => {
+    it('standardizes a raw decimal size in a stock sentence', () => {
+      expect(cartRejectionMessage(bad(STOCK))).toBe(
+        'Nedovoljna količina na zalihama za proizvod SKU: ABC, veličina: 43 1/3.');
+    });
+
+    it('leaves 41.5 and XL as they are', () => {
+      for (const size of ['41.5', 'XL']) {
+        const text = `Nedovoljna količina na zalihama za proizvod SKU: ABC, veličina: ${size}.`;
+        expect(cartRejectionMessage(bad(text))).toBe(text);
+      }
+    });
+
+    it('returns a sentence without a size unchanged', () => {
+      expect(cartRejectionMessage(bad('Odabrana veličina više nije dostupna.'))).toBe('Odabrana veličina više nije dostupna.');
+    });
+
+    it('turns 409 into the stock changed message', () => {
+      expect(cartRejectionMessage(bad('Data has been modified', 409))).toBe(
+        'Zaliha se promijenila tokom naručivanja. Uredite korpu i ponovite obračun.');
+    });
+
+    it('returns null for coupon text, JSON bodies and other statuses', () => {
+      expect(cartRejectionMessage(bad('Kupon ne postoji.'))).toBeNull();
+      expect(cartRejectionMessage(bad('Invalid coupon code'))).toBeNull();
+      expect(cartRejectionMessage(bad({ message: 'x' }))).toBeNull();
+      expect(cartRejectionMessage(bad('text', 403))).toBeNull();
+      expect(cartRejectionMessage(bad('text', 500))).toBeNull();
+      expect(cartRejectionMessage(bad(null, 0))).toBeNull();
+    });
+
+    describe('HTTP 503', () => {
+      it('returns the stock-updating sentence for the backend sentence', () => {
+        expect(cartRejectionMessage(bad(
+          'The product is currently being updated. Please try again in a few seconds.', 503))).toBe(
+          'Zalihe se trenutno ažuriraju. Pokušajte ponovo za nekoliko sekundi.');
+      });
+
+      it('returns null for a gateway HTML page, an empty body and a JSON body', () => {
+        expect(cartRejectionMessage(bad('<html><body>503 Service Temporarily Unavailable</body></html>', 503))).toBeNull();
+        expect(cartRejectionMessage(bad('', 503))).toBeNull();
+        expect(cartRejectionMessage(bad({ message: 'x' }, 503))).toBeNull();
+      });
+    });
   });
 });

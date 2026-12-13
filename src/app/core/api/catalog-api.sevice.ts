@@ -104,7 +104,10 @@ export class CatalogApiService {
     if (onlyChildren) params = params.set('onlyChildren', 'true');
 
     const req$ = this.http
-      .get<RawApiCategoryValue[]>(`${this.baseUrl}/categories/${categoryId}/values`, { params })
+      .get<RawApiCategoryValue[]>(
+        `${this.baseUrl}/categories/${encodeURIComponent(categoryId)}/values`,
+        { params },
+      )
       .pipe(
         map((items) =>
           items
@@ -163,6 +166,9 @@ export class CatalogApiService {
 
   // Variant attributes (VELICINA, BOJA, POL). Gender is an attribute, not a category:
   // its IDs are not interchangeable with category IDs.
+  // These requests are anonymous, and the backend shapes sizes by role: the answer here is the
+  // customer one (one entry per size group, group ids). The cache must never hold an answer
+  // fetched with an administrator token, and admin forms must not read sizes through it.
   private attributes$?: Observable<ApiCategory[]>;
   private attributeValuesCache = new Map<string, Observable<ApiCategoryValue[]>>();
 

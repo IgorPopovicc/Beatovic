@@ -59,7 +59,7 @@
         </p>
         <div class="table-body">
           @for (it of items(); track it.id) {
-            <div class="row">
+            <div class="row" [class.unavailable]="it.unavailable">
               <div class="product">
                 <div class="thumb">
                   <app-product-image
@@ -77,9 +77,19 @@
                   }
                   <div class="name">{{ it.name }}</div>
                   @if (it.size) {
-                    <div class="muted">Veličina {{ it.size }}</div>
+                    <div class="muted">Veličina {{ sizeLabel(it.size) }}</div>
                   }
-
+                  @if (it.unavailable) {
+                    <div class="stock-warning" role="status">
+                      <span aria-hidden="true">!</span>
+                      <span>Ova veličina više nije dostupna. Uklonite stavku iz korpe.</span>
+                    </div>
+                  } @else if (it.maxQty != null && it.qty > it.maxQty) {
+                    <div class="stock-warning" role="status">
+                      <span aria-hidden="true">!</span>
+                      <span>Na stanju: {{ it.maxQty }}. Smanjite količinu.</span>
+                    </div>
+                  }
                 </div>
               </div>
 

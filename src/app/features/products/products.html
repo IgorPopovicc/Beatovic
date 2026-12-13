@@ -104,12 +104,13 @@
           <div class="filter-title">Veličina</div>
 
           <div class="sizes">
-            @for (s of availableSizes(); track s.id) {
+            @for (s of availableSizes(); track s.label) {
               <button
                 type="button"
                 class="size-pill"
                 [class.active]="s.selected"
-                (click)="toggleSize(s.id)"
+                [attr.aria-pressed]="s.selected"
+                (click)="toggleSize(s)"
               >
                 {{ s.label }}
               </button>
