@@ -17,6 +17,12 @@
   will-change: opacity;
 }
 
+/* The drawer and the search panel live inside the header, so the header has to rise above
+   page-level panels (product filters, toast) while one of them is open. */
+.nav-wrap.nav-raised {
+  z-index: 1300;
+}
+
 .nav-wrap.nav-hidden {
   opacity: 0;
   visibility: hidden;
@@ -368,8 +374,6 @@
 }
 
 .submenu-list {
-  display: flex;
-  flex-direction: column;
   padding: 10px 14px;
   overflow-y: auto;
   overscroll-behavior: contain;

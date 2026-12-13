@@ -1,10 +1,12 @@
 import {
+  afterNextRender,
   Component,
   computed,
   DestroyRef,
   ElementRef,
   HostListener,
   inject,
+  Injector,
   OnDestroy,
   OnInit,
   PLATFORM_ID,
@@ -66,6 +68,7 @@ export class Navbar implements OnInit, OnDestroy {
   private cart = inject(CartStore);
   private productsApi = inject(ProductsApiService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
   private navigationStartSub?: Subscription;
   private mobileMediaQuery?: MediaQueryList;
   private readonly onMobileMediaChange = (event: MediaQueryListEvent): void => {
@@ -435,11 +438,15 @@ export class Navbar implements OnInit, OnDestroy {
     }
   }
 
-  toggleCategoryChildren(child: MenuChild): void {
+  toggleCategoryChildren(child: MenuChild, trigger?: EventTarget | null): void {
     if (!child.hasChildren || child.loading) return;
 
+    const group = (trigger as Element | null | undefined)?.closest?.('li') ?? null;
+
     if (child.descendants !== undefined) {
-      this.updateMenuChild(child.key, { expanded: !child.expanded });
+      const expanded = !child.expanded;
+      this.updateMenuChild(child.key, { expanded });
+      if (expanded) this.revealExpandedGroup(group);
       return;
     }
 
@@ -473,6 +480,7 @@ export class Navbar implements OnInit, OnDestroy {
             empty: descendants.length === 0,
             error: false,
           });
+          this.revealExpandedGroup(group);
         },
         error: () => {
           // Keep descendants unset so a temporary API failure can be retried.
@@ -484,6 +492,33 @@ export class Navbar implements OnInit, OnDestroy {
           });
         },
       });
+  }
+
+  /**
+   * Subcategories open below their row. On a phone the row is often the last one on screen, so
+   * the list is scrolled until they show; the row itself stays in view.
+   */
+  private revealExpandedGroup(group: Element | null): void {
+    if (!group || !isPlatformBrowser(this.platformId)) return;
+
+    afterNextRender(
+      () => {
+        const list = group.closest('.submenu-list');
+        if (!list || !group.isConnected) return;
+
+        const listRect = list.getBoundingClientRect();
+        const groupRect = group.getBoundingClientRect();
+        const hidden = groupRect.bottom - listRect.bottom;
+        if (hidden <= 0) return;
+
+        const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        list.scrollBy({
+          top: Math.min(hidden + 8, groupRect.top - listRect.top),
+          behavior: reduceMotion ? 'auto' : 'smooth',
+        });
+      },
+      { injector: this.injector },
+    );
   }
 
   private updateMenuChild(key: string, patch: Partial<MenuChild>): void {

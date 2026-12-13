@@ -1,4 +1,8 @@
-<header class="nav-wrap" [class.nav-hidden]="_hidden()">
+<header
+  class="nav-wrap"
+  [class.nav-hidden]="_hidden()"
+  [class.nav-raised]="mobileOpen || searchOpen()"
+>
   <div class="nav-inner">
     <button
       #menuTrigger
@@ -386,7 +390,7 @@
                   class="submenu-expand"
                   [attr.aria-label]="'Prikaži potkategorije za ' + child.label"
                   [attr.aria-expanded]="child.expanded === true"
-                  (click)="toggleCategoryChildren(child)"
+                  (click)="toggleCategoryChildren(child, $event.currentTarget)"
                 >
                   {{ child.loading ? '…' : child.expanded ? '−' : '+' }}
                 </button>
@@ -409,6 +413,10 @@
               </ul>
             } @else if (child.expanded && child.empty) {
               <div class="submenu-empty">Nema dostupnih potkategorija.</div>
+            } @else if (child.error) {
+              <div class="submenu-empty" role="status">
+                Potkategorije se nisu učitale. Pokušajte ponovo.
+              </div>
             }
           </li>
         }

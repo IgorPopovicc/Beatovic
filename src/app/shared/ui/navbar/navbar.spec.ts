@@ -1,6 +1,6 @@
 import { provideRouter } from '@angular/router';
 import { provideHttpClient } from '@angular/common/http';
-import { provideZonelessChangeDetection } from '@angular/core';
+import { ChangeDetectorRef, provideZonelessChangeDetection } from '@angular/core';
 import { ComponentFixture, TestBed } from '@angular/core/testing';
 
 import { Navbar } from './navbar';
@@ -354,5 +354,149 @@ describe('Navbar', () => {
       { label: 'Početna', link: '/' },
       { label: 'Brendovi', link: '/brands', dividerBefore: true },
     ]);
+  });
+  describe('raised header', () => {
+    const header = () => fixture.nativeElement.querySelector('header.nav-wrap') as HTMLElement;
+    // mobileOpen is a plain field: outside a UI event, mark the view dirty like a click would.
+    const markDirty = () => fixture.componentRef.injector.get(ChangeDetectorRef).markForCheck();
+
+    it('adds nav-raised only while the drawer is open', () => {
+      expect(header().classList).not.toContain('nav-raised');
+
+      component.toggleMenu();
+      markDirty();
+      fixture.detectChanges();
+      expect(header().classList).toContain('nav-raised');
+
+      component.closeMenu();
+      markDirty();
+      fixture.detectChanges();
+      expect(header().classList).not.toContain('nav-raised');
+    });
+
+    it('adds nav-raised only while the search is open', () => {
+      component.toggleSearch();
+      fixture.detectChanges();
+      expect(component.searchOpen()).toBeTrue();
+      expect(header().classList).toContain('nav-raised');
+
+      component.toggleSearch();
+      fixture.detectChanges();
+      expect(component.searchOpen()).toBeFalse();
+      expect(header().classList).not.toContain('nav-raised');
+    });
+  });
+
+  describe('submenu reveal and failed load', () => {
+    const twoChildren = () =>
+      of([
+        { id: 'a-id', value: 'A', displayValue: 'Aaa', count: 1, alreadySelected: false },
+        { id: 'b-id', value: 'B', displayValue: 'Bbb', count: 1, alreadySelected: false },
+        { id: 'c-id', value: 'C', displayValue: 'Ccc', count: 1, alreadySelected: false },
+      ]);
+    const rect = (top: number, bottom: number) =>
+      ({ top, bottom, left: 0, right: 0, width: 0, height: bottom - top, x: 0, y: top, toJSON: () => ({}) }) as DOMRect;
+
+    async function openDrawerSubmenu(): Promise<{
+      list: HTMLElement;
+      group: HTMLElement;
+      button: HTMLButtonElement;
+    }> {
+      component.toggleMenu();
+      component.openSub(component.menu().findIndex((item) => item.label === 'Muškarci'));
+      fixture.detectChanges();
+      await fixture.whenStable();
+      const list = fixture.nativeElement.querySelector('.submenu-list') as HTMLElement;
+      const button = list.querySelector('.submenu-expand') as HTMLButtonElement;
+      const group = button.closest('li') as HTMLElement;
+      return { list, group, button };
+    }
+
+    const settle = async () => {
+      fixture.detectChanges();
+      await fixture.whenStable();
+      await new Promise<void>((resolve) => setTimeout(resolve));
+    };
+
+    it('scrolls the list by hidden pixels plus 8 when the opened group is below the fold', async () => {
+      categoryVisibility.getVisibleChildren.and.callFake(twoChildren);
+      const { list, group, button } = await openDrawerSubmenu();
+      spyOn(list, 'getBoundingClientRect').and.returnValue(rect(100, 300));
+      spyOn(group, 'getBoundingClientRect').and.returnValue(rect(260, 420));
+      const scrollBy = spyOn(list, 'scrollBy');
+
+      button.click();
+      await settle();
+
+      expect(scrollBy).toHaveBeenCalledTimes(1);
+      expect((scrollBy.calls.mostRecent().args[0] as ScrollToOptions).top).toBe(128);
+    });
+
+    it('does not scroll when the opened group already fits', async () => {
+      categoryVisibility.getVisibleChildren.and.callFake(twoChildren);
+      const { list, group, button } = await openDrawerSubmenu();
+      spyOn(list, 'getBoundingClientRect').and.returnValue(rect(100, 300));
+      spyOn(group, 'getBoundingClientRect').and.returnValue(rect(260, 280));
+      const scrollBy = spyOn(list, 'scrollBy');
+
+      button.click();
+      await settle();
+
+      expect(scrollBy).not.toHaveBeenCalled();
+    });
+
+    it('does not scroll when an expanded group is collapsed', async () => {
+      categoryVisibility.getVisibleChildren.and.callFake(twoChildren);
+      const { list, group, button } = await openDrawerSubmenu();
+      button.click();
+      await settle();
+      expect(button.getAttribute('aria-expanded')).toBe('true');
+
+      spyOn(list, 'getBoundingClientRect').and.returnValue(rect(100, 300));
+      spyOn(group, 'getBoundingClientRect').and.returnValue(rect(260, 420));
+      const scrollBy = spyOn(list, 'scrollBy');
+
+      button.click();
+      await settle();
+
+      expect(button.getAttribute('aria-expanded')).toBe('false');
+      expect(scrollBy).not.toHaveBeenCalled();
+    });
+
+    it('does not scroll when no trigger element is passed', async () => {
+      categoryVisibility.getVisibleChildren.and.callFake(twoChildren);
+      const { list } = await openDrawerSubmenu();
+      const scrollBy = spyOn(list, 'scrollBy');
+
+      component.toggleCategoryChildren(component.activeChildren()[0]);
+      await settle();
+
+      expect(scrollBy).not.toHaveBeenCalled();
+    });
+
+    it('shows a retry message after a failed load and replaces it on a successful retry', async () => {
+      categoryVisibility.getVisibleChildren.and.returnValues(
+        throwError(() => new Error('temporary')),
+        twoChildren(),
+      );
+      const { list, button } = await openDrawerSubmenu();
+
+      button.click();
+      await settle();
+
+      const message = list.querySelector('.submenu-empty') as HTMLElement;
+      expect(message.textContent!.trim()).toBe('Potkategorije se nisu učitale. Pokušajte ponovo.');
+      expect(message.getAttribute('role')).toBe('status');
+      expect(list.querySelector('.submenu-nested')).toBeNull();
+
+      button.click();
+      await settle();
+
+      expect(list.querySelector('.submenu-empty')).toBeNull();
+      const links = Array.from(list.querySelectorAll('.submenu-nested a')).map((a) =>
+        a.textContent!.trim(),
+      );
+      expect(links).toEqual(['Aaa', 'Bbb', 'Ccc']);
+    });
   });
 });
