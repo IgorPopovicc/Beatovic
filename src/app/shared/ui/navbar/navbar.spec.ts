@@ -387,6 +387,54 @@ describe('Navbar', () => {
     });
   });
 
+  describe('drawer focus and scroll containment', () => {
+    const timer = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+    it('focuses the back button without scrolling when a submenu opens', async () => {
+      const back = fixture.nativeElement.querySelector('.back-btn') as HTMLElement;
+      const focus = spyOn(back, 'focus');
+      const trigger = fixture.nativeElement.querySelector('.menu-item.has-children') as HTMLElement;
+
+      trigger.click();
+      await timer();
+
+      expect(component.activeParent()).not.toBeNull();
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    });
+
+    it('focuses the close button without scrolling when the drawer opens', async () => {
+      const close = fixture.nativeElement.querySelector('.drawer-close') as HTMLElement;
+      const focus = spyOn(close, 'focus');
+
+      component.toggleMenu();
+      await timer();
+
+      expect(focus).toHaveBeenCalledWith({ preventScroll: true });
+    });
+
+    it('puts the drawer panels back when they get scrolled', () => {
+      const panels = fixture.nativeElement.querySelector('.drawer-panels') as HTMLElement;
+      Object.defineProperty(panels, 'scrollLeft', { value: 81, writable: true, configurable: true });
+      Object.defineProperty(panels, 'scrollTop', { value: 5, writable: true, configurable: true });
+
+      panels.dispatchEvent(new Event('scroll'));
+
+      expect(panels.scrollLeft).toBe(0);
+      expect(panels.scrollTop).toBe(0);
+    });
+
+    it('leaves already aligned drawer panels at 0 without throwing', () => {
+      const panels = fixture.nativeElement.querySelector('.drawer-panels') as HTMLElement;
+      Object.defineProperty(panels, 'scrollLeft', { value: 0, writable: true, configurable: true });
+      Object.defineProperty(panels, 'scrollTop', { value: 0, writable: true, configurable: true });
+
+      expect(() => panels.dispatchEvent(new Event('scroll'))).not.toThrow();
+
+      expect(panels.scrollLeft).toBe(0);
+      expect(panels.scrollTop).toBe(0);
+    });
+  });
+
   describe('submenu reveal and failed load', () => {
     const twoChildren = () =>
       of([

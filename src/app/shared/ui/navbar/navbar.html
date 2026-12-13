@@ -284,7 +284,7 @@
       </button>
     </header>
 
-    <div class="drawer-panels">
+    <div class="drawer-panels" (scroll)="keepPanelsInPlace($event)">
     <nav
       class="menu-col main"
       aria-label="Glavna navigacija"

@@ -301,6 +301,15 @@
   overflow: hidden;
 }
 
+/* `hidden` still lets the browser scroll the box; `clip` does not. The submenu waits off to the
+   side, so a scrolled box would show it shifted. */
+@supports (overflow: clip) {
+  .mobile-menu,
+  .drawer-panels {
+    overflow: clip;
+  }
+}
+
 .menu-col {
   position: absolute;
   inset: 0;

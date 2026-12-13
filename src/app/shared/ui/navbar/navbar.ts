@@ -434,8 +434,21 @@ export class Navbar implements OnInit, OnDestroy {
     this.lastParentTrigger = trigger instanceof HTMLElement ? trigger : undefined;
     this.activeParent.set(i);
     if (isPlatformBrowser(this.platformId)) {
-      setTimeout(() => this.submenuBack?.nativeElement.focus(), 0);
+      // The panel is still sliding in. Without preventScroll Safari scrolls the clipped drawer
+      // sideways to reach the button and leaves the whole submenu shifted.
+      setTimeout(() => this.submenuBack?.nativeElement.focus({ preventScroll: true }), 0);
     }
+  }
+
+  /**
+   * The drawer panels are clipped, not scrollable. A browser without `overflow: clip` can still
+   * scroll them when focus moves into a panel that is off to the side; this puts them back.
+   */
+  keepPanelsInPlace(event: Event): void {
+    const panels = event.currentTarget as HTMLElement | null;
+    if (!panels) return;
+    if (panels.scrollLeft !== 0) panels.scrollLeft = 0;
+    if (panels.scrollTop !== 0) panels.scrollTop = 0;
   }
 
   toggleCategoryChildren(child: MenuChild, trigger?: EventTarget | null): void {
@@ -680,7 +693,7 @@ export class Navbar implements OnInit, OnDestroy {
     this._hidden.set(false);
     this.lockBodyScroll(true);
     if (isPlatformBrowser(this.platformId)) {
-      setTimeout(() => this.drawerClose?.nativeElement.focus(), 0);
+      setTimeout(() => this.drawerClose?.nativeElement.focus({ preventScroll: true }), 0);
     }
   }
 
