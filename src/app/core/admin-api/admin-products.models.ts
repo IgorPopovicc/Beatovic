@@ -174,9 +174,25 @@ export interface AttributeDTO {
 
 export interface AttributeValueDTO {
   id: string;
+  /** Original record as stored. For sizes this is the spelling the admin works with. */
   value: string;
   displayValue?: string;
   parent?: { id?: string; value?: string; displayValue?: string } | null;
+  /**
+   * Standardized size group of this value, sent to administrators only. It is information for
+   * the screen: `id` stays the one identifier that goes into `attributeValueId`. A group id is
+   * also the id of a real value, so the backend would accept it and book the wrong record.
+   */
+  filterGroupId?: string | null;
+  /** Label the customer sees for every value of the group, e.g. "41 1/3". */
+  filterGroupLabel?: string | null;
+}
+
+export interface AssignSizeFilterGroupDTO {
+  /** An existing value that means the same size. */
+  referenceValueId: string;
+  /** Required only when the reference value has no group yet; it becomes the group label. */
+  label?: string;
 }
 
 export interface CreateProductVariantAttributeDTO {

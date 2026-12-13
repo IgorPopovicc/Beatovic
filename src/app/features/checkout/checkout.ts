@@ -17,11 +17,10 @@ import { Router, RouterLink } from '@angular/router';
 import { Subject } from 'rxjs';
 import { finalize, takeUntil } from 'rxjs/operators';
 
-import { CartStore } from '../../core/cart/cart.store';
+import { CartStore, cartLineAssignmentId } from '../../core/cart/cart.store';
 import {
   CreateOrderItemDTO,
   CreateUnregisteredOrderDTO,
-  ApiErrorDTO,
   OrderQuoteCouponType,
   OrderQuoteDTO,
 } from '../../core/api/orders.models';
@@ -31,8 +30,11 @@ import { TurnstileWidgetComponent } from '../../shared/ui/turnstile-widget/turns
 import { TurnstileTokenService } from '../../core/security/turnstile-token.service';
 import { isTurnstileVerificationError } from '../../core/security/turnstile.interceptor';
 import { ProductImageComponent } from '../../shared/ui/product-image/product-image';
-import { CartQuoteService } from '../../core/cart/cart-quote.service';
+import { CartQuoteService, cartRejectionMessage } from '../../core/cart/cart-quote.service';
+import { CartRefreshService } from '../../core/cart/cart-refresh.service';
 import { BackButtonComponent } from '../../shared/ui/back-button/back-button';
+import { cartItemsLabel } from '../../shared/utils/plural';
+import { formatSizeLabel } from '../../shared/utils/size-label';
 
 const PHONE_REGEX = /^\+?[0-9][0-9\s/-]{5,19}$/;
 const POSTAL_CODE_REGEX = /^\d{5}$/;
@@ -72,6 +74,7 @@ export class CheckoutComponent implements OnDestroy {
   private readonly cart = inject(CartStore);
   private readonly ordersApi = inject(OrdersApiService);
   readonly quoteService = inject(CartQuoteService);
+  private readonly cartRefresh = inject(CartRefreshService);
   private readonly router = inject(Router);
   readonly turnstile = inject(TurnstileTokenService);
 
@@ -80,6 +83,7 @@ export class CheckoutComponent implements OnDestroy {
   readonly items = this.cart.items;
   readonly subtotal = this.cart.subtotal;
   readonly count = this.cart.itemsCount;
+  readonly itemsLabel = computed(() => cartItemsLabel(this.count()));
 
   readonly submitting = signal(false);
   readonly errorMsg = signal<string | null>(null);
@@ -191,6 +195,9 @@ export class CheckoutComponent implements OnDestroy {
         }
       });
     });
+    // Before payment the saved cart is matched against the catalogue: the id a size is ordered
+    // with can change after an administrator edits the sizes of a model.
+    this.cartRefresh.refresh().pipe(takeUntil(this.destroy$)).subscribe();
   }
 
   ngOnDestroy(): void {
@@ -202,11 +209,27 @@ export class CheckoutComponent implements OnDestroy {
   refreshAvailability(): void {
     if (this.items().length === 0) return;
     if (this.submitting() || this.couponApplying()) return;
-    if (this.normalizeCouponCode(this.form.controls.couponCode.value)) {
-      this.invalidateAppliedQuote('Ponovo primijenite kupon za novi obračun korpe.');
-    } else {
-      this.quoteService.scheduleValidation(this.items());
-    }
+    this.syncCartThenQuote();
+  }
+
+  /** A cart saved before sizes were standardized still holds the old spelling. */
+  sizeLabel(size: string | null | undefined): string {
+    return formatSizeLabel(size);
+  }
+
+  /** Re-reads the cart from the catalogue, then prices it again unless the change already did. */
+  private syncCartThenQuote(): void {
+    this.cartRefresh
+      .refresh()
+      .pipe(takeUntil(this.destroy$))
+      .subscribe((changed) => {
+        if (changed || this.items().length === 0) return;
+        if (this.normalizeCouponCode(this.form.controls.couponCode.value)) {
+          this.invalidateAppliedQuote('Ponovo primijenite kupon za novi obračun korpe.');
+        } else {
+          this.quoteService.scheduleValidation(this.items(), {}, true);
+        }
+      });
   }
 
   fieldMessage(controlName: keyof typeof this.form.controls): string {
@@ -375,7 +398,7 @@ export class CheckoutComponent implements OnDestroy {
           this.quoteNeedsReapply.set(true);
 
           if (this.httpStatus(error) === 400) {
-            const backendMessage = this.extractBackendMessage(error);
+            const backendMessage = cartRejectionMessage(error) ?? this.extractBackendMessage(error);
             this.couponFeedback.set({
               kind: 'error',
               text: backendMessage || 'Kupon nije moguće primijeniti na ovu narudžbu.',
@@ -516,10 +539,12 @@ export class CheckoutComponent implements OnDestroy {
           this.quoteService.invalidate();
           this.appliedCoupon.set(null);
           this.quoteNeedsReapply.set(!!this.form.controls.couponCode.value.trim());
-          if (this.isInventoryConflict(err)) {
-            this.errorMsg.set(
-              'Zaliha se promijenila tokom naručivanja. Uredite korpu i ponovite obračun.',
-            );
+          // A size that is gone or short on stock is the customer's to fix in the cart, so the
+          // page stays open: the backend sentence is shown, the cart is re-read and priced again.
+          const rejection = cartRejectionMessage(err);
+          if (rejection) {
+            this.errorMsg.set(rejection);
+            this.syncCartThenQuote();
             return;
           }
 
@@ -549,21 +574,6 @@ export class CheckoutComponent implements OnDestroy {
       });
   }
 
-  private isInventoryConflict(error: unknown): boolean {
-    const status = this.httpStatus(error);
-    if (status === 409) return true;
-    const body = (error as { error?: ApiErrorDTO | string } | null | undefined)?.error;
-    if (body && typeof body === 'object' && body.code === 'INVENTORY_CONFLICT') return true;
-
-    const legacyMessage = typeof body === 'string' ? body.toLowerCase() : '';
-    return (
-      (status === 400 || status === 409) &&
-      ['insufficient stock', 'not enough quantity', 'not available', 'not found or inactive'].some(
-        (signal) => legacyMessage.includes(signal),
-      )
-    );
-  }
-
   discountLabel(): string {
     const applied = this.appliedCoupon();
     if (!applied) return '';
@@ -588,7 +598,7 @@ export class CheckoutComponent implements OnDestroy {
     return this.items().map((item) => ({
       // CartItem.id is `${sizeVariantAttributeId}::${sizeValue}`. The quote and final order use
       // the same backend size attribute identifier and never use displaySku as an identifier.
-      sizeVariantAttributeId: String(item.id).split('::')[0].trim(),
+      sizeVariantAttributeId: cartLineAssignmentId(item.id),
       quantity: item.qty,
     }));
   }

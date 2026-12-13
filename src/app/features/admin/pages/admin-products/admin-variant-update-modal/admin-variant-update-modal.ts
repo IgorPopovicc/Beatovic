@@ -1,6 +1,7 @@
 import { CommonModule } from '@angular/common';
 import {
   Component,
+  DestroyRef,
   EventEmitter,
   HostListener,
   Input,
@@ -9,13 +10,16 @@ import {
   effect,
   inject,
   signal,
+  untracked,
 } from '@angular/core';
 import { FormBuilder, ReactiveFormsModule, Validators } from '@angular/forms';
-import { catchError, finalize, forkJoin, of, switchMap } from 'rxjs';
+import { Subscription, catchError, finalize, forkJoin, of, startWith, switchMap } from 'rxjs';
+import { takeUntilDestroyed, toSignal } from '@angular/core/rxjs-interop';
 
 import { AdminProductsApi } from '../../../../../core/admin-api/admin-products-api';
 import { AdminAttributesApi } from '../../../../../core/admin-api/admin-attributes-api';
 import { AdminDiscountsApi } from '../../../../../core/admin-api/admin-discount-api';
+import { adminApiErrorMessage } from '../../../../../core/admin-api/admin-api-error';
 
 import {
   AttributeDTO,
@@ -29,10 +33,14 @@ import {
 
 import { runtimeMediaUrl } from '../../../../../core/config/runtime-config.service';
 import { colorSwatchLabel, parseColorSwatch } from '../../../../../shared/utils/color-swatch';
+import { parseApiDateTime } from '../../../../../shared/utils/api-date';
+import { compareSizeLabels, formatSizeLabel } from '../../../../../shared/utils/size-label';
+import { ConfirmDialog } from '../../../../../shared/ui/confirm-dialog/confirm-dialog';
 import {
   ProductVariantPriority,
   isProductVariantPriority,
 } from '../../../../../shared/data/product-variant-priority';
+import { AdminSizeGroupLink } from '../admin-size-group-link/admin-size-group-link';
 
 type FileItem = { _id: string; file: File };
 
@@ -45,10 +53,105 @@ type SizeMeta = {
   attributeValueId: string;
 };
 
+/** A chosen size as shown in the form. `valueId` is the original value id, the only key. */
+type ChosenSize = {
+  valueId: string;
+  original: string;
+  groupHint: string | null;
+  qty: number;
+};
+
+type SizeNote = { key: string; text: string };
+
+const SIZE_RELOAD_FAILED =
+  'Veličina je povezana, ali lista veličina nije osvježena. Zatvorite prozor i otvorite ga ponovo.';
+
+/** Label the customer sees for the group of a size, or null when the size has no group. */
+function sizeGroupLabel(option: AttributeValueDTO | null | undefined): string | null {
+  return (option?.filterGroupLabel ?? '').trim() || null;
+}
+
+function hasSizeGroup(option: AttributeValueDTO): boolean {
+  return !!(option.filterGroupId ?? '').trim() || sizeGroupLabel(option) !== null;
+}
+
+/** Group label to show next to an original, or null when it would only repeat the original. */
+function sizeGroupHint(option: AttributeValueDTO | null | undefined): string | null {
+  const label = sizeGroupLabel(option);
+  return label && label !== String(option?.value ?? '').trim() ? label : null;
+}
+
+/** Puts equivalent spellings next to each other. Order only: one entry per original record. */
+function compareSizeOptions(a: AttributeValueDTO, b: AttributeValueDTO): number {
+  return (
+    compareSizeLabels(sizeGroupLabel(a) ?? a.value, sizeGroupLabel(b) ?? b.value) ||
+    a.value.localeCompare(b.value)
+  );
+}
+
+/**
+ * Ids of the original records worth offering a link for: no group yet, and another record reads
+ * as the same size. The formatter only decides where the action is shown.
+ */
+function linkableSizeIds(options: AttributeValueDTO[]): Set<string> {
+  const idsByLabel = new Map<string, string[]>();
+  for (const option of options) {
+    const label = sizeGroupLabel(option) ?? formatSizeLabel(option.value);
+    if (!label) continue;
+    const ids = idsByLabel.get(label);
+    if (ids) ids.push(option.id);
+    else idsByLabel.set(label, [option.id]);
+  }
+
+  const linkable = new Set<string>();
+  for (const option of options) {
+    if (hasSizeGroup(option)) continue;
+    const peers = idsByLabel.get(formatSizeLabel(option.value)) ?? [];
+    if (peers.some((id) => id !== option.id)) linkable.add(option.id);
+  }
+  return linkable;
+}
+
+function joinOriginals(originals: string[]): string {
+  if (originals.length < 2) return originals.join('');
+  return `${originals.slice(0, -1).join(', ')} i ${originals[originals.length - 1]}`;
+}
+
+/**
+ * One note per standard size chosen through more than one original record. That is allowed, but
+ * the stock sync can stop on it, so the administrator should see it.
+ */
+function equivalentSizeNotes(chosen: AttributeValueDTO[]): SizeNote[] {
+  const groups: { groupId: string; members: AttributeValueDTO[] }[] = [];
+
+  for (const option of chosen) {
+    const groupId = (option.filterGroupId ?? '').trim();
+    if (!groupId) continue;
+    // Compared only, never a key: a group id is also the id of a real size value.
+    const group = groups.find((entry) => entry.groupId === groupId);
+    if (group) group.members.push(option);
+    else groups.push({ groupId, members: [option] });
+  }
+
+  const notes: SizeNote[] = [];
+  for (const { members } of groups) {
+    if (members.length < 2) continue;
+    const label = members.map(sizeGroupLabel).find((text) => text !== null);
+    if (!label) continue;
+    notes.push({
+      key: members[0].id,
+      text: `Ista standardna veličina ${label} izabrana je kao ${joinOriginals(
+        members.map((member) => member.value),
+      )}. Zalihe se vode odvojeno za svaki zapis, a kupac vidi zbir.`,
+    });
+  }
+  return notes;
+}
+
 @Component({
   selector: 'app-admin-variant-update-modal',
   standalone: true,
-  imports: [CommonModule, ReactiveFormsModule],
+  imports: [CommonModule, ReactiveFormsModule, ConfirmDialog, AdminSizeGroupLink],
   templateUrl: './admin-variant-update-modal.html',
   styleUrl: './admin-variant-update-modal.scss',
 })
@@ -57,6 +160,7 @@ export class AdminVariantUpdateModal {
   private readonly productsApi = inject(AdminProductsApi);
   private readonly attrApi = inject(AdminAttributesApi);
   private readonly discountsApi = inject(AdminDiscountsApi);
+  private readonly destroyRef = inject(DestroyRef);
 
   private readonly _variantId = signal<string | null>(null);
 
@@ -73,7 +177,9 @@ export class AdminVariantUpdateModal {
 
   readonly loading = signal(false);
   readonly saving = signal(false);
-  readonly error = signal<string | null>(null);
+  // A failed load replaces the form. A failed save is shown inside it, so the edits stay.
+  readonly loadError = signal<string | null>(null);
+  readonly submitError = signal<string | null>(null);
 
   readonly details = signal<ProductVariant | null>(null);
 
@@ -82,6 +188,9 @@ export class AdminVariantUpdateModal {
   readonly attributes = signal<AttributeDTO[]>([]);
   readonly colorAttr = signal<AttributeDTO | null>(null);
   readonly sizeAttr = signal<AttributeDTO | null>(null);
+  // Gender (POL) is a variant attribute without stock quantity.
+  readonly genderAttr = signal<AttributeDTO | null>(null);
+  readonly genderOptions = signal<AttributeValueDTO[]>([]);
   readonly colorOptions = signal<AttributeValueDTO[]>([]);
   readonly sizeOptions = signal<AttributeValueDTO[]>([]);
 
@@ -107,9 +216,20 @@ export class AdminVariantUpdateModal {
 
   // SELECTED
   readonly selectedColorValueId = signal<string>('');
+  readonly selectedGenderValueId = signal<string>('');
   readonly selectedSizes = signal<Record<string, SizeMeta>>({});
   readonly selectedAddSizeValueId = signal<string>('');
   private readonly initialPriority = signal<ProductVariantPriority>('NONE');
+
+  // SIZE GROUPS
+  /** The size being linked to a standard group. The link dialog exists only while this is set. */
+  readonly linkTarget = signal<AttributeValueDTO | null>(null);
+  readonly sizeReloadError = signal<string | null>(null);
+  private sizeReload: Subscription | null = null;
+
+  // Originals whose saved assignment the pending save would deactivate. null = no question open.
+  private readonly sizeChangeConfirm = signal<string[] | null>(null);
+  private pendingSave: { dto: UpdateProductVariantDTO; images: File[] } | null = null;
 
   readonly form = this.fb.group({
     price: this.fb.nonNullable.control<number>(0, [Validators.required, Validators.min(0)]),
@@ -125,7 +245,9 @@ export class AdminVariantUpdateModal {
     effect(() => {
       const id = this._variantId();
       if (!id) return;
-      this.bootstrap(id);
+      // Only a new variant id may start a load. A response that arrives synchronously reads the
+      // size list here, and reloading that list after a link must not load the variant again.
+      untracked(() => this.bootstrap(id));
     });
   }
 
@@ -156,14 +278,114 @@ export class AdminVariantUpdateModal {
   addSizePickedLabel(): string {
     const id = this.selectedAddSizeValueId();
     if (!id) return 'Izaberi veličinu';
-    const raw = this.optionLabel(this.sizeOptions().find((x) => x.id === id)) || 'Izabrano';
+    const raw = this.sizeOptionRawValue(id) || 'Izabrano';
     return raw;
+  }
+
+  // ======= SIZE GROUPS (display only; keys and payloads stay on original value ids) =======
+  // One entry per original record, keyed and tracked by its own value id.
+  readonly sortedSizeOptions = computed(() => [...this.sizeOptions()].sort(compareSizeOptions));
+
+  readonly addSizePickedGroupHint = computed(() => {
+    const id = this.selectedAddSizeValueId();
+    return id ? sizeGroupHint(this.sizeOptions().find((x) => x.id === id)) : null;
+  });
+
+  readonly chosenSizes = computed<ChosenSize[]>(() => {
+    const options = this.sizeOptions();
+
+    return Object.entries(this.selectedSizes())
+      .map(([valueId, meta]) => {
+        const option = options.find((x) => x.id === valueId);
+        const original = option?.value ?? meta.value;
+        return {
+          row: { valueId, original, groupHint: sizeGroupHint(option), qty: meta.qty },
+          sortLabel: sizeGroupLabel(option) ?? original,
+        };
+      })
+      .sort(
+        (a, b) =>
+          compareSizeLabels(a.sortLabel, b.sortLabel) ||
+          a.row.original.localeCompare(b.row.original),
+      )
+      .map((entry) => entry.row);
+  });
+
+  readonly equivalentSizeNotes = computed(() => {
+    const selected = this.selectedSizes();
+    return equivalentSizeNotes(this.sortedSizeOptions().filter((option) => !!selected[option.id]));
+  });
+
+  private readonly linkableSizeIds = computed(() => linkableSizeIds(this.sizeOptions()));
+
+  sizeGroupHint(option: AttributeValueDTO): string | null {
+    return sizeGroupHint(option);
+  }
+
+  isSizeLinkable(option: AttributeValueDTO): boolean {
+    return this.linkableSizeIds().has(option.id);
+  }
+
+  openSizeLink(option: AttributeValueDTO): void {
+    this.sizeReloadError.set(null);
+    this.linkTarget.set(option);
+  }
+
+  closeSizeLink(): void {
+    this.linkTarget.set(null);
+  }
+
+  onSizeLinked(): void {
+    this.linkTarget.set(null);
+
+    const sizeAttrId = this.sizeAttr()?.id;
+    if (!sizeAttrId) return;
+
+    // Only the size list is replaced. Selections and typed quantities are keyed by original value
+    // id, so they stay as they are.
+    this.sizeReload?.unsubscribe();
+    this.sizeReload = this.attrApi
+      .getAttributeValues(sizeAttrId)
+      .pipe(takeUntilDestroyed(this.destroyRef))
+      .subscribe({
+        next: (sizes) => this.sizeOptions.set(sizes ?? []),
+        error: () => this.sizeReloadError.set(SIZE_RELOAD_FAILED),
+      });
+  }
+
+  readonly sizeChangeConfirmOpen = computed(() => this.sizeChangeConfirm() !== null);
+
+  readonly sizeChangeConfirmMessage = computed(() => {
+    const sizes = this.sizeChangeConfirm();
+    if (!sizes) return '';
+    return (
+      `Veličine: ${sizes.join(', ')}. ` +
+      'Uklanjanje veličine ili izmjena njene količine briše postojeću dodjelu i pravi novu. ' +
+      'Ako tu dodjelu koristi aktivna narudžba, njeno otkazivanje ili izmjena kasnije može biti ' +
+      'neuspješna. Provjerite aktivne narudžbe prije nastavka.'
+    );
+  });
+
+  confirmSizeChange(): void {
+    const pending = this.pendingSave;
+    this.pendingSave = null;
+    this.sizeChangeConfirm.set(null);
+    if (pending) this.send(pending.dto, pending.images);
+  }
+
+  cancelSizeChange(): void {
+    this.pendingSave = null;
+    this.sizeChangeConfirm.set(null);
   }
 
   // ======= BOOTSTRAP (DETAILS + ATTRS + DISCOUNTS) =======
   private bootstrap(variantId: string): void {
     this.loading.set(true);
-    this.error.set(null);
+    this.loadError.set(null);
+    this.submitError.set(null);
+    // A question or a link dialog left open belongs to the variant shown before.
+    this.cancelSizeChange();
+    this.linkTarget.set(null);
 
     this.formLoading.set(true);
     this.discountsLoading.set(true);
@@ -176,7 +398,7 @@ export class AdminVariantUpdateModal {
             err?.status === 401 || err?.status === 403
               ? 'Nemate dozvolu (provjeri admin token / role).'
               : 'Greška pri učitavanju detalja modela.';
-          this.error.set(msg);
+          this.loadError.set(msg);
           return of(null as ProductVariant | null);
         }),
       ),
@@ -188,10 +410,17 @@ export class AdminVariantUpdateModal {
           this.attributes.set(attrs ?? []);
           const color = (attrs ?? []).find((a) => this.isAttribute(a, 'BOJA')) ?? null;
           const size = (attrs ?? []).find((a) => this.isAttribute(a, 'VELICINA')) ?? null;
+          const gender = (attrs ?? []).find((a) => this.isAttribute(a, 'POL')) ?? null;
           this.colorAttr.set(color);
           this.sizeAttr.set(size);
+          this.genderAttr.set(gender);
 
           return forkJoin({
+            genders: gender?.id
+              ? this.attrApi
+                  .getAttributeValues(gender.id)
+                  .pipe(catchError(() => of([] as AttributeValueDTO[])))
+              : of([] as AttributeValueDTO[]),
             colors: color?.id
               ? this.attrApi
                   .getAttributeValues(color.id)
@@ -227,6 +456,7 @@ export class AdminVariantUpdateModal {
       .subscribe(({ details, attrsPack, discounts }) => {
         this.colorOptions.set(attrsPack?.colors ?? []);
         this.sizeOptions.set(attrsPack?.sizes ?? []);
+        this.genderOptions.set(attrsPack?.genders ?? []);
 
         this.discounts.set(discounts ?? []);
         this.initialDiscountVariantIdsByDiscountId.set({});
@@ -281,6 +511,11 @@ export class AdminVariantUpdateModal {
       this.selectedColorValueId.set('');
     }
 
+    // gender (optional on legacy variants that were created before POL became an attribute)
+    this.selectedGenderValueId.set(
+      String(this.findGenderEntry(details, this.genderAttr()?.id)?.attributeValueId ?? ''),
+    );
+
     // sizes
     const sizeMap: Record<string, SizeMeta> = {};
 
@@ -289,9 +524,9 @@ export class AdminVariantUpdateModal {
 
       const valueId = a.attributeValueId;
       if (!valueId) continue;
-      const label =
-        this.optionLabel(this.sizeOptions().find((x) => x.id === valueId)) ||
-        (a.displayValue ?? a.value ?? '');
+      // The original record. The form reads it live from the size list; this copy is the fallback
+      // for a value that is missing there.
+      const label = this.sizeOptionRawValue(valueId) || (a.value ?? a.displayValue ?? '');
 
       sizeMap[valueId] = {
         id: a.id ?? crypto.randomUUID(),
@@ -353,7 +588,7 @@ export class AdminVariantUpdateModal {
     if (current[valueId]) return;
 
     const sizeAttr = this.sizeAttr();
-    const label = this.optionLabel(this.sizeOptions().find((x) => x.id === valueId));
+    const label = this.sizeOptionRawValue(valueId);
 
     current[valueId] = {
       id: crypto.randomUUID(),
@@ -396,7 +631,14 @@ export class AdminVariantUpdateModal {
     return false;
   });
 
-  readonly invalid = computed(() => this.saving() || this.form.invalid || this.sizesInvalid());
+  private readonly formStatusSig = toSignal(
+    this.form.statusChanges.pipe(startWith(this.form.status)),
+    { initialValue: this.form.status },
+  );
+
+  readonly invalid = computed(
+    () => this.saving() || this.formStatusSig() === 'INVALID' || this.sizesInvalid(),
+  );
 
   // ======= EXISTING IMAGES REMOVE =======
   toggleRemoveImage(imageId: string): void {
@@ -511,7 +753,7 @@ export class AdminVariantUpdateModal {
         day: '2-digit',
         hour: '2-digit',
         minute: '2-digit',
-      }).format(new Date(iso));
+      }).format(parseApiDateTime(iso) ?? new Date(iso));
     } catch {
       return iso;
     }
@@ -522,6 +764,8 @@ export class AdminVariantUpdateModal {
     colorAttr: AttributeDTO,
     sizeAttr: AttributeDTO,
     colorValueId: string,
+    genderAttr: AttributeDTO | null = null,
+    genderValueId = '',
   ): { attributesToAdd: ProductAttribute[]; attributeVariantIdsToRemove: string[] } {
     const existing = details.attributes ?? [];
     const existingColor = existing.find((a) => this.isColorAttributeEntry(a, colorAttr.id));
@@ -538,6 +782,22 @@ export class AdminVariantUpdateModal {
     const toRemove = new Set<string>();
 
     const rawColorValue = this.colorOptions().find((x) => x.id === colorValueId)?.value ?? '';
+
+    // Replacing a gender needs both the new attribute and the old variant-attribute ID removed.
+    if (genderAttr?.id && genderValueId) {
+      const existingGender = this.findGenderEntry(details, genderAttr.id);
+      if (!existingGender || existingGender.attributeValueId !== genderValueId) {
+        if (existingGender?.id) toRemove.add(existingGender.id);
+        attributesToAdd.push({
+          id: crypto.randomUUID(),
+          attributeId: genderAttr.id,
+          attributeName: genderAttr.name,
+          attributeValueId: genderValueId,
+          value: this.genderOptions().find((x) => x.id === genderValueId)?.value ?? '',
+          quantity: 0,
+        });
+      }
+    }
 
     if (!existingColor || existingColor.attributeValueId !== colorValueId) {
       if (existingColor?.id) toRemove.add(existingColor.id);
@@ -613,7 +873,7 @@ export class AdminVariantUpdateModal {
 
   // ======= SUBMIT =======
   submit(): void {
-    this.error.set(null);
+    this.submitError.set(null);
 
     if (this.invalid()) {
       this.form.markAllAsTouched();
@@ -625,22 +885,29 @@ export class AdminVariantUpdateModal {
     const sizeAttr = this.sizeAttr();
 
     if (!d?.id) {
-      this.error.set('Nedostaje ID varijante.');
+      this.submitError.set('Nedostaje ID varijante.');
       return;
     }
     if (!colorAttr?.id || !sizeAttr?.id) {
-      this.error.set('Nedostaju atributi BOJA/VELICINA (provjeri getAttributes).');
+      this.submitError.set('Nedostaju atributi BOJA/VELICINA (provjeri getAttributes).');
       return;
     }
 
     const colorValueId = this.selectedColorValueId();
     if (!colorValueId) {
-      this.error.set('Boja je obavezna.');
+      this.submitError.set('Boja je obavezna.');
       return;
     }
 
     const v = this.form.getRawValue();
-    const attributeDiff = this.buildAttributeDiff(d, colorAttr, sizeAttr, colorValueId);
+    const attributeDiff = this.buildAttributeDiff(
+      d,
+      colorAttr,
+      sizeAttr,
+      colorValueId,
+      this.genderAttr(),
+      this.selectedGenderValueId(),
+    );
     const discountDiff = this.buildDiscountDiff();
 
     const dto: UpdateProductVariantDTO = {
@@ -677,6 +944,24 @@ export class AdminVariantUpdateModal {
 
     const imagesToAdd = this.files().map((x) => x.file);
 
+    // The backend deactivates a size assignment even when an active order still points at it, and
+    // a quantity change is sent as remove plus add. The administrator has to accept that first.
+    const affectedSizes = this.sizesLosingAssignment(
+      d,
+      sizeAttr,
+      attributeDiff.attributeVariantIdsToRemove,
+    );
+    if (affectedSizes.length > 0) {
+      this.pendingSave = { dto, images: imagesToAdd };
+      this.closeAllDropdowns();
+      this.sizeChangeConfirm.set(affectedSizes);
+      return;
+    }
+
+    this.send(dto, imagesToAdd);
+  }
+
+  private send(dto: UpdateProductVariantDTO, imagesToAdd: File[]): void {
     this.saving.set(true);
 
     this.productsApi
@@ -688,22 +973,56 @@ export class AdminVariantUpdateModal {
           this.close();
         },
         error: (err) => {
-          const msg =
+          // The backend says which size it rejected. The status text is only a fallback.
+          const fallback =
             err?.status === 400
               ? 'Validacija nije prošla. Provjerite polja i pokušajte ponovo.'
               : err?.status === 415
                 ? 'Unsupported Media Type. Ne postavljaj ručno Content-Type; mora FormData.'
-                : err?.status === 401 || err?.status === 403
-                  ? 'Nemate dozvolu (provjeri admin token / role).'
-                  : 'Greška pri update-u modela. Pokušajte ponovo.';
-          this.error.set(msg);
+                : 'Greška pri update-u modela. Pokušajte ponovo.';
+          this.submitError.set(adminApiErrorMessage(err, fallback));
         },
       });
+  }
+
+  /**
+   * Originals of the saved size assignments that `removeIds` deactivates: sizes taken off the
+   * variant and sizes whose quantity changed. A size added in this session has no saved assignment.
+   */
+  private sizesLosingAssignment(
+    details: ProductVariant,
+    sizeAttr: AttributeDTO,
+    removeIds: string[],
+  ): string[] {
+    const removed = new Set(removeIds);
+    const options = this.sizeOptions();
+
+    return (details.attributes ?? [])
+      .filter((attr) => this.isSizeAttributeEntry(attr, sizeAttr.id) && removed.has(attr.id))
+      .map((attr) => {
+        const option = options.find((x) => x.id === attr.attributeValueId);
+        const original = String(option?.value ?? attr.value ?? attr.displayValue ?? '').trim();
+        return { original, sortLabel: sizeGroupLabel(option) ?? original };
+      })
+      .sort(
+        (a, b) =>
+          compareSizeLabels(a.sortLabel, b.sortLabel) || a.original.localeCompare(b.original),
+      )
+      .map((entry) => entry.original);
+  }
+
+  onOverlayMouseDown(): void {
+    if (this.childDialogOpen()) return;
+    this.close();
   }
 
   close(): void {
     if (this.saving()) return;
     this.closed.emit();
+  }
+
+  private childDialogOpen(): boolean {
+    return this.sizeChangeConfirmOpen() || this.linkTarget() !== null;
   }
 
   closeAllDropdowns(): void {
@@ -717,13 +1036,12 @@ export class AdminVariantUpdateModal {
     this.closeAllDropdowns();
   }
 
-  @HostListener('document:keydown.escape')
-  onEsc(): void {
+  @HostListener('document:keydown.escape', ['$event'])
+  onEsc(event?: Event): void {
+    // A dialog on top owns Escape. ConfirmDialog also listens on the document and marks the event
+    // it handled, so this holds whichever of the two listeners runs first.
+    if (event?.defaultPrevented || this.childDialogOpen()) return;
     this.close();
-  }
-
-  optionLabel(option: AttributeValueDTO | null | undefined): string {
-    return String(option?.displayValue ?? option?.value ?? '').trim();
   }
 
   private sizeOptionRawValue(valueId: string): string {
@@ -733,6 +1051,17 @@ export class AdminVariantUpdateModal {
   private isAttribute(attr: AttributeDTO | null | undefined, target: string): boolean {
     const normTarget = this.normalizeKey(target);
     return [attr?.name, attr?.displayValue].some((value) => this.normalizeKey(value) === normTarget);
+  }
+
+  private findGenderEntry(
+    details: ProductVariant,
+    genderAttrId?: string,
+  ): ProductAttribute | undefined {
+    return (details.attributes ?? []).find(
+      (attr) =>
+        (!!genderAttrId && String(attr.attributeId ?? '').trim() === genderAttrId) ||
+        this.normalizeKey(attr.attributeName) === 'POL',
+    );
   }
 
   private isColorAttributeEntry(attr: ProductAttribute, colorAttrId?: string): boolean {

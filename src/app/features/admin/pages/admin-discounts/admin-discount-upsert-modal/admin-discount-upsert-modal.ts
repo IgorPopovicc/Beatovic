@@ -21,12 +21,14 @@ import {
   UpdateDiscountRequest,
 } from '../../../../../core/admin-api/admin-discount.model';
 
+import { parseApiDateTime } from '../../../../../shared/utils/api-date';
+
 type SelectOption<T extends string> = { id: T; label: string };
 
 function toLocalDatetimeValue(iso: string | null | undefined): string {
-  if (!iso) return '';
-  const d = new Date(iso);
-  if (Number.isNaN(d.getTime())) return '';
+  // Saved through toISOString() (UTC), so it has to be read back as UTC to round-trip.
+  const d = parseApiDateTime(iso);
+  if (!d) return '';
   const pad = (n: number) => String(n).padStart(2, '0');
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }

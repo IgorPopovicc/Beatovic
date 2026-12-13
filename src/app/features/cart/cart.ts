@@ -8,6 +8,9 @@ import { currencyDisplayLabel } from '../../shared/utils/currency';
 import { ProductImageComponent } from '../../shared/ui/product-image/product-image';
 import { TurnstileWidgetComponent } from '../../shared/ui/turnstile-widget/turnstile-widget';
 import { CartQuoteService } from '../../core/cart/cart-quote.service';
+import { CartRefreshService } from '../../core/cart/cart-refresh.service';
+import { cartItemsLabel } from '../../shared/utils/plural';
+import { formatSizeLabel } from '../../shared/utils/size-label';
 
 @Component({
   selector: 'app-cart',
@@ -20,10 +23,12 @@ import { CartQuoteService } from '../../core/cart/cart-quote.service';
 export class CartComponent {
   cart = inject(CartStore);
   readonly quoteService = inject(CartQuoteService);
+  private readonly cartRefresh = inject(CartRefreshService);
   private router = inject(Router);
 
   items = this.cart.items;
   count = this.cart.itemsCount;
+  itemsLabel = computed(() => cartItemsLabel(this.count()));
 
   subtotal = computed(() => ({
     amount: this.quoteService.quote()?.subtotal ?? null,
@@ -51,10 +56,17 @@ export class CartComponent {
       const items = this.items();
       untracked(() => this.quoteService.scheduleValidation(items));
     });
+    // The saved cart can be older than the catalogue: a size may be sold under another id now.
+    this.cartRefresh.refresh().subscribe();
   }
 
   currencyLabel(currency: unknown): string {
     return currencyDisplayLabel(currency);
+  }
+
+  /** A cart saved before sizes were standardized still holds the old spelling. */
+  sizeLabel(size: string | null | undefined): string {
+    return formatSizeLabel(size);
   }
 
   goCheckout() {
@@ -73,7 +85,10 @@ export class CartComponent {
   @HostListener('window:focus')
   refreshAvailability(): void {
     if (this.items().length === 0) return;
-    this.quoteService.scheduleValidation(this.items());
+    // A changed cart is priced again by the effect above; an unchanged one is asked again here.
+    this.cartRefresh.refresh().subscribe((changed) => {
+      if (!changed) this.quoteService.scheduleValidation(this.items(), {}, true);
+    });
   }
 
   askRemove(id: string, name?: string) {

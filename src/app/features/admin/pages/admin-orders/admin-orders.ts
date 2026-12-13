@@ -3,10 +3,12 @@ import { CommonModule, isPlatformBrowser } from '@angular/common';
 import { ActivatedRoute } from '@angular/router';
 import { FormControl, ReactiveFormsModule } from '@angular/forms';
 import { toSignal } from '@angular/core/rxjs-interop';
-import { of } from 'rxjs';
-import { catchError, finalize, startWith, tap } from 'rxjs/operators';
+import { defer, of } from 'rxjs';
+import { catchError, finalize, startWith, switchMap, tap } from 'rxjs/operators';
+import { AdminAttributesApi } from '../../../../core/admin-api/admin-attributes-api';
 import {
   AdminOrder,
+  AdminOrderItem,
   OrderStatus,
   isOrderEditable,
 } from '../../../../core/admin-api/admin-orders.models';
@@ -14,7 +16,9 @@ import {
   AdminOrdersApi,
   UpdateOrderItemRequest,
 } from '../../../../core/admin-api/admin-prders-api';
+import { AttributeValueDTO } from '../../../../core/admin-api/admin-products.models';
 import { ConfirmDialog, ConfirmVariant } from '../../../../shared/ui/confirm-dialog/confirm-dialog';
+import { compareSizeLabels } from '../../../../shared/utils/size-label';
 
 type OrderAction = 'approve' | 'cancel' | 'details';
 type OrderStatusTone =
@@ -100,6 +104,53 @@ const ORDER_STATUS_UI: Record<OrderStatus, OrderStatusUiConfig> = {
   },
 };
 
+const SIZE_ATTRIBUTE_NAME = 'VELICINA';
+
+function attributeNameKey(value: unknown): string {
+  return String(value ?? '')
+    .normalize('NFD')
+    .replace(/\p{M}+/gu, '')
+    .toUpperCase()
+    .trim();
+}
+
+/**
+ * Original size text -> label of its backend size group. An order line carries only the text, so
+ * a text that does not point to exactly one group state (two labels, or grouped and ungrouped
+ * records with the same text) is left out rather than guessed.
+ */
+function buildSizeGroupLabels(values: readonly AttributeValueDTO[]): ReadonlyMap<string, string> {
+  const labelsByText = new Map<string, string | null>();
+  const ambiguous = new Set<string>();
+
+  for (const value of values ?? []) {
+    const text = String(value?.value ?? '').trim();
+    if (!text) continue;
+    const label = String(value?.filterGroupLabel ?? '').trim() || null;
+    if (labelsByText.has(text) && labelsByText.get(text) !== label) ambiguous.add(text);
+    labelsByText.set(text, label);
+  }
+
+  const labels = new Map<string, string>();
+  for (const [text, label] of labelsByText) {
+    if (label && !ambiguous.has(text)) labels.set(text, label);
+  }
+  return labels;
+}
+
+// Lines of one model together, sizes ascending, non-numeric sizes last. The id only makes the
+// order of otherwise equal lines stable between saves.
+function compareOrderItemsForDisplay(a: AdminOrderItem, b: AdminOrderItem): number {
+  return (
+    String(a.productSku ?? '').localeCompare(String(b.productSku ?? '')) ||
+    compareSizeLabels(
+      String(a.sizeVariantAttributeValue ?? ''),
+      String(b.sizeVariantAttributeValue ?? ''),
+    ) ||
+    String(a.sizeAttributeVariantId ?? '').localeCompare(String(b.sizeAttributeVariantId ?? ''))
+  );
+}
+
 @Component({
   selector: 'app-admin-orders',
   standalone: true,
@@ -109,6 +160,7 @@ const ORDER_STATUS_UI: Record<OrderStatus, OrderStatusUiConfig> = {
 })
 export class AdminOrders implements OnInit, OnDestroy {
   private readonly api = inject(AdminOrdersApi);
+  private readonly attributesApi = inject(AdminAttributesApi);
   private readonly route = inject(ActivatedRoute);
   private readonly platformId = inject(PLATFORM_ID);
   private noticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -159,6 +211,9 @@ export class AdminOrders implements OnInit, OnDestroy {
   readonly rowActionBusyType = signal<RowActionKind | null>(null);
 
   readonly actionNotice = signal<ActionNotice | null>(null);
+
+  // Stays empty when the lookup fails: the page then works without the hints.
+  private readonly sizeGroupLabels = signal<ReadonlyMap<string, string>>(new Map());
 
   private normalize(value: string): string {
     return (value ?? '').trim();
@@ -235,6 +290,8 @@ export class AdminOrders implements OnInit, OnDestroy {
   });
 
   ngOnInit(): void {
+    this.loadSizeGroupLabels();
+
     const requestedId = String(this.route.snapshot.paramMap.get('orderId') ?? '').trim();
     if (!requestedId) return;
 
@@ -257,6 +314,25 @@ export class AdminOrders implements OnInit, OnDestroy {
     if (!isPlatformBrowser(this.platformId) || typeof history === 'undefined') return null;
     const order = (history.state as { order?: AdminOrder } | null)?.order;
     return order?.orderId ? order : null;
+  }
+
+  // Order lines carry no group information, so the labels come from the size attribute values.
+  private loadSizeGroupLabels(): void {
+    // The admin token lives in browser storage only; the server render has nothing to ask with.
+    if (!isPlatformBrowser(this.platformId)) return;
+
+    defer(() => this.attributesApi.getAttributes())
+      .pipe(
+        switchMap((attributes) => {
+          const size = (attributes ?? []).find(
+            (attribute) => attributeNameKey(attribute.name) === SIZE_ATTRIBUTE_NAME,
+          );
+          return size ? this.attributesApi.getAttributeValues(size.id) : of([]);
+        }),
+        // Best effort: a failed lookup must not show an error or block the orders.
+        catchError(() => of([])),
+      )
+      .subscribe((values) => this.sizeGroupLabels.set(buildSizeGroupLabels(values)));
   }
 
   private loadOrderByUuid(orderId: string): void {
@@ -791,6 +867,21 @@ export class AdminOrders implements OnInit, OnDestroy {
 
   trackByItemSku(_: number, i: AdminOrder['items'][number]): string {
     return i.productSku + ':' + i.sizeAttributeVariantId;
+  }
+
+  // Display only. The server returns lines in no fixed order, so records of one standard size can
+  // be far apart and can move after a save. order.items stays as received: the update payload is
+  // built from it.
+  sortedItems(order: AdminOrder): AdminOrderItem[] {
+    return [...(order.items ?? [])].sort(compareOrderItemsForDisplay);
+  }
+
+  // Label the customer sees for this line, only when the backend has grouped the original record
+  // and the label reads differently. The original text stays the main text of the line.
+  sizeGroupHint(item: AdminOrderItem): string | null {
+    const original = String(item.sizeVariantAttributeValue ?? '').trim();
+    const label = this.sizeGroupLabels().get(original);
+    return label && label !== original ? label : null;
   }
 
   private openConfirm(action: OrderMutation, order: AdminOrder): void {

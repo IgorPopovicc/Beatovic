@@ -16,6 +16,8 @@ export interface ApiCategoryValue {
 export interface ProductsSearchRequest {
   searchQuery?: string;
   initialCategoryFilters?: Record<string, string[]>;
+  /** Fixed page context on variant attributes, e.g. POL=ZENE. Hidden from availableAttributes. */
+  initialAttributeFilters?: Record<string, string[]>;
   initialSpecialFilters?: string[];
   categoryFilters?: Record<string, string[]>;
   attributeFilters?: Record<string, string[]>;

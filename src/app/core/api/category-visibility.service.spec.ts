@@ -73,7 +73,7 @@ describe('CategoryVisibilityService', () => {
       ]),
     );
     productsApi.search.and.callFake((request) => {
-      const genderId = request.initialCategoryFilters?.['gender-category-id']?.[0];
+      const genderId = request.initialAttributeFilters?.['gender-attribute-id']?.[0];
       const value =
         genderId === 'men-id'
           ? { id: 'shirts-id', value: 'MAJICE' }
@@ -95,7 +95,7 @@ describe('CategoryVisibilityService', () => {
     const menRequest = {
       categoryId: 'category-id',
       parentCategoryValueId: 'clothing-id',
-      genderCategoryId: 'gender-category-id',
+      genderAttributeId: 'gender-attribute-id',
       genderValueId: 'men-id',
     };
     const womenRequest = { ...menRequest, genderValueId: 'women-id' };
@@ -115,7 +115,7 @@ describe('CategoryVisibilityService', () => {
     expect(productsApi.search).toHaveBeenCalledTimes(2);
     expect(productsApi.search.calls.argsFor(0)[0]).toEqual(
       jasmine.objectContaining({
-        initialCategoryFilters: { 'gender-category-id': ['men-id'] },
+        initialAttributeFilters: { 'gender-attribute-id': ['men-id'] },
         categoryFilters: { 'category-id': ['clothing-id'] },
       }),
     );
@@ -147,7 +147,7 @@ describe('CategoryVisibilityService', () => {
     const request = {
       categoryId: 'category-id',
       parentCategoryValueId: 'clothing-id',
-      genderCategoryId: 'gender-category-id',
+      genderAttributeId: 'gender-attribute-id',
       genderValueId: 'men-id',
     };
 

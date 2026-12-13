@@ -6,6 +6,7 @@ import { AdminDiscountUpsertModal } from './admin-discount-upsert-modal/admin-di
 import { AdminDiscountsApi } from '../../../../core/admin-api/admin-discount-api';
 import { ConfirmDialog } from '../../../../shared/ui/confirm-dialog/confirm-dialog';
 import { DiscountListItem } from '../../../../core/admin-api/admin-discount.model';
+import { parseApiDateTime } from '../../../../shared/utils/api-date';
 
 @Component({
   selector: 'app-admin-discounts',
@@ -146,8 +147,8 @@ export class AdminDiscounts {
   }
 
   formatDate(iso: string): string {
-    const d = new Date(iso);
-    if (Number.isNaN(d.getTime())) return iso;
+    const d = parseApiDateTime(iso);
+    if (!d) return iso;
     return new Intl.DateTimeFormat('bs-BA', {
       year: 'numeric',
       month: '2-digit',

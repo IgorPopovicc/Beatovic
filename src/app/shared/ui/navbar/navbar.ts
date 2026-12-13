@@ -1,10 +1,12 @@
 import {
+  afterNextRender,
   Component,
   computed,
   DestroyRef,
   ElementRef,
   HostListener,
   inject,
+  Injector,
   OnDestroy,
   OnInit,
   PLATFORM_ID,
@@ -66,6 +68,7 @@ export class Navbar implements OnInit, OnDestroy {
   private cart = inject(CartStore);
   private productsApi = inject(ProductsApiService);
   private readonly destroyRef = inject(DestroyRef);
+  private readonly injector = inject(Injector);
   private navigationStartSub?: Subscription;
   private mobileMediaQuery?: MediaQueryList;
   private readonly onMobileMediaChange = (event: MediaQueryListEvent): void => {
@@ -226,7 +229,8 @@ export class Navbar implements OnInit, OnDestroy {
   }
 
   private loadDynamicMenu() {
-    const pol$ = this.catalogApi.getCategoryIdByName('POL');
+    // Gender is a variant attribute (POL), not a category.
+    const pol$ = this.catalogApi.getAttributeIdByName('POL');
     const kat$ = this.catalogApi.getCategoryIdByName('KATEGORIJA');
     const football$ = this.initialSearchMenuItem('SPORT', 'FUDBAL', 'Fudbal');
     const colmar$ = this.initialSearchMenuItem('BREND', 'COLMAR', 'Colmar', true);
@@ -239,7 +243,7 @@ export class Navbar implements OnInit, OnDestroy {
         }
 
         forkJoin([
-          this.catalogApi.getCategoryValues(polId, { onlyRoot: true }),
+          this.catalogApi.getAttributeValues(polId),
           this.catalogApi.getCategoryValues(katId, { onlyRoot: true }),
         ]).pipe(takeUntilDestroyed(this.destroyRef)).subscribe({
           next: ([polValues, rootCategories]) => {
@@ -302,7 +306,7 @@ export class Navbar implements OnInit, OnDestroy {
                     childLinkPrefix: `/catalog/${gender.slug}/${category.slug}`,
                     hasChildren: category.hasChildren,
                     categoryId: katId,
-                    genderCategoryId: polId,
+                    genderAttributeId: polId,
                     genderValueId: gender.id,
                   })),
                 }));
@@ -430,15 +434,32 @@ export class Navbar implements OnInit, OnDestroy {
     this.lastParentTrigger = trigger instanceof HTMLElement ? trigger : undefined;
     this.activeParent.set(i);
     if (isPlatformBrowser(this.platformId)) {
-      setTimeout(() => this.submenuBack?.nativeElement.focus(), 0);
+      // The panel is still sliding in. Without preventScroll Safari scrolls the clipped drawer
+      // sideways to reach the button and leaves the whole submenu shifted.
+      setTimeout(() => this.submenuBack?.nativeElement.focus({ preventScroll: true }), 0);
     }
   }
 
-  toggleCategoryChildren(child: MenuChild): void {
+  /**
+   * The drawer panels are clipped, not scrollable. A browser without `overflow: clip` can still
+   * scroll them when focus moves into a panel that is off to the side; this puts them back.
+   */
+  keepPanelsInPlace(event: Event): void {
+    const panels = event.currentTarget as HTMLElement | null;
+    if (!panels) return;
+    if (panels.scrollLeft !== 0) panels.scrollLeft = 0;
+    if (panels.scrollTop !== 0) panels.scrollTop = 0;
+  }
+
+  toggleCategoryChildren(child: MenuChild, trigger?: EventTarget | null): void {
     if (!child.hasChildren || child.loading) return;
 
+    const group = (trigger as Element | null | undefined)?.closest?.('li') ?? null;
+
     if (child.descendants !== undefined) {
-      this.updateMenuChild(child.key, { expanded: !child.expanded });
+      const expanded = !child.expanded;
+      this.updateMenuChild(child.key, { expanded });
+      if (expanded) this.revealExpandedGroup(group);
       return;
     }
 
@@ -452,7 +473,7 @@ export class Navbar implements OnInit, OnDestroy {
       .getVisibleChildren({
         categoryId: child.categoryId,
         parentCategoryValueId: child.id,
-        genderCategoryId: child.genderCategoryId,
+        genderAttributeId: child.genderAttributeId,
         genderValueId: child.genderValueId,
       })
       .subscribe({
@@ -472,6 +493,7 @@ export class Navbar implements OnInit, OnDestroy {
             empty: descendants.length === 0,
             error: false,
           });
+          this.revealExpandedGroup(group);
         },
         error: () => {
           // Keep descendants unset so a temporary API failure can be retried.
@@ -483,6 +505,33 @@ export class Navbar implements OnInit, OnDestroy {
           });
         },
       });
+  }
+
+  /**
+   * Subcategories open below their row. On a phone the row is often the last one on screen, so
+   * the list is scrolled until they show; the row itself stays in view.
+   */
+  private revealExpandedGroup(group: Element | null): void {
+    if (!group || !isPlatformBrowser(this.platformId)) return;
+
+    afterNextRender(
+      () => {
+        const list = group.closest('.submenu-list');
+        if (!list || !group.isConnected) return;
+
+        const listRect = list.getBoundingClientRect();
+        const groupRect = group.getBoundingClientRect();
+        const hidden = groupRect.bottom - listRect.bottom;
+        if (hidden <= 0) return;
+
+        const reduceMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+        list.scrollBy({
+          top: Math.min(hidden + 8, groupRect.top - listRect.top),
+          behavior: reduceMotion ? 'auto' : 'smooth',
+        });
+      },
+      { injector: this.injector },
+    );
   }
 
   private updateMenuChild(key: string, patch: Partial<MenuChild>): void {
@@ -569,7 +618,10 @@ export class Navbar implements OnInit, OnDestroy {
     const cats = v.categories ?? [];
     const categoryValue = (c?: VariantCategory) => String(c?.displayValue ?? c?.value ?? '').trim();
     const brand = categoryValue(cats.find((c) => (c.categoryName ?? '').toUpperCase() === 'BREND'));
-    const gender = categoryValue(cats.find((c) => (c.categoryName ?? '').toUpperCase() === 'POL'));
+    const genderAttribute = (v.attributes ?? []).find(
+      (a) => (a.attributeName ?? '').toUpperCase() === 'POL',
+    );
+    const gender = String(genderAttribute?.displayValue ?? genderAttribute?.value ?? '').trim();
     const cat = categoryValue(
       cats.find((c) => (c.categoryName ?? '').toUpperCase() === 'KATEGORIJA'),
     );
@@ -641,7 +693,7 @@ export class Navbar implements OnInit, OnDestroy {
     this._hidden.set(false);
     this.lockBodyScroll(true);
     if (isPlatformBrowser(this.platformId)) {
-      setTimeout(() => this.drawerClose?.nativeElement.focus(), 0);
+      setTimeout(() => this.drawerClose?.nativeElement.focus({ preventScroll: true }), 0);
     }
   }
 
@@ -787,7 +839,7 @@ interface MenuChild {
   childLinkPrefix: string;
   hasChildren: boolean;
   categoryId: string;
-  genderCategoryId?: string;
+  genderAttributeId?: string;
   genderValueId?: string;
   loading?: boolean;
   expanded?: boolean;

@@ -74,4 +74,16 @@ describe('AdminProducts', () => {
     component.deleteVariant(component.variants()[0]);
     expect(component.deleteState()?.id).toBe('variant-uuid');
   });
+
+  it('warns about size assignments in the confirm message for deleting a model', () => {
+    component.deleteState.set({ type: 'variant', id: 'v1', name: 'Uno' });
+    expect(component.deleteMessage()).toContain('Brisanje gasi i sve dodjele veličina');
+    expect(component.deleteMessage()).toContain('model “Uno”');
+  });
+
+  it('warns about size assignments in the confirm message for deleting a product', () => {
+    component.deleteState.set({ type: 'product', id: 'p1', name: 'Colmar' });
+    expect(component.deleteMessage()).toContain('Brisanje gasi i sve dodjele veličina');
+    expect(component.deleteMessage()).toContain('proizvod “Colmar”');
+  });
 });

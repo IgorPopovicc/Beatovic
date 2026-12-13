@@ -7,11 +7,14 @@ export type OrderStatus =
   | 'CANCELED'
   | 'EXPIRED';
 
+// The backend accepts item changes and coupon removal only for PENDING and EMAIL_VERIFIED and
+// answers HTTP 500 for any other status, so every other status is read-only here.
 export const NON_EDITABLE_ORDER_STATUSES: ReadonlySet<OrderStatus> = new Set([
   'COMPLETED',
   'CANCELED',
   'EXPIRED',
   'WAITING_FOR_CUSTOMER_RECONFIRMATION',
+  'CUSTOMER_RECONFIRMED',
 ]);
 
 export function isOrderEditable(status: OrderStatus | null | undefined): boolean {

@@ -1,0 +1,120 @@
+<div
+  class="sgl-backdrop"
+  (mousedown)="onBackdropMouseDown($event)"
+  (click)="onBackdropClick($event)"
+>
+  <div
+    #dialog
+    class="sgl-dialog"
+    role="dialog"
+    aria-modal="true"
+    tabindex="-1"
+    [attr.aria-labelledby]="titleId"
+    [attr.aria-describedby]="notesId"
+    (keydown)="onKeydown($event)"
+  >
+    <h2 class="sgl-title" [id]="titleId">Povezivanje veličine {{ value().value }}</h2>
+
+    <ul class="sgl-notes" [id]="notesId">
+      <li>Kupci će ovaj zapis i izabranu veličinu vidjeti kao jednu veličinu s jednom oznakom.</li>
+      <li>Zaliha ostaje odvojena za svaki originalni zapis.</li>
+      <li>
+        Povezivanje se kasnije ne može poništiti, veličina se ne može premjestiti u drugu grupu, a
+        oznaka se ne može promijeniti.
+      </li>
+    </ul>
+
+    <form class="sgl-form" novalidate (submit)="onFormSubmit($event)">
+      <div class="sgl-field">
+        <label class="sgl-label" [for]="selectId">Ista veličina kao</label>
+        <select
+          #referenceSelect
+          class="sgl-select"
+          required
+          [id]="selectId"
+          [disabled]="busy()"
+          (change)="onReferenceChange($any($event.target).value)"
+        >
+          <option value="" disabled [selected]="!referenceId()">Izaberite veličinu</option>
+          @for (option of candidates(); track option.id) {
+            <option [value]="option.id" [selected]="option.id === referenceId()">
+              {{ optionText(option) }}
+            </option>
+          }
+        </select>
+
+        @if (candidates().length === 0) {
+          <div class="sgl-empty">Nema drugih veličina za povezivanje.</div>
+        }
+      </div>
+
+      @if (reference()) {
+        @if (referenceGroupLabel(); as existingLabel) {
+          <p class="sgl-group-label">Oznaka za kupca: {{ existingLabel }}</p>
+        } @else {
+          <div class="sgl-field">
+            <label class="sgl-label" [for]="labelInputId">Oznaka za kupca</label>
+            <input
+              class="sgl-input sgl-label-input"
+              type="text"
+              maxlength="100"
+              required
+              autocomplete="off"
+              [id]="labelInputId"
+              [value]="label()"
+              [disabled]="busy()"
+              [attr.aria-invalid]="labelConflict() ? 'true' : null"
+              [attr.aria-describedby]="labelConflict() ? labelConflictId : null"
+              (input)="onLabelInput($any($event.target).value)"
+            />
+
+            @if (labelConflict()) {
+              <div class="sgl-field-err" [id]="labelConflictId">
+                Grupa s tom oznakom već postoji. Izaberite veličinu iz te grupe kao istu veličinu.
+              </div>
+            }
+          </div>
+        }
+      }
+
+      <label class="sgl-check">
+        <input
+          class="sgl-confirm"
+          type="checkbox"
+          required
+          [checked]="confirmed()"
+          [disabled]="busy()"
+          (change)="onConfirmedChange($any($event.target).checked)"
+        />
+        <span class="sgl-check-text">Razumijem da se povezivanje ne može poništiti.</span>
+      </label>
+
+      @if (error(); as message) {
+        <div class="sgl-error" role="alert">{{ message }}</div>
+      }
+
+      <div class="sgl-actions">
+        <button
+          class="sgl-btn ghost sgl-cancel"
+          type="button"
+          [disabled]="busy()"
+          (click)="cancel()"
+        >
+          Odustani
+        </button>
+        <button
+          class="sgl-btn sgl-submit"
+          type="button"
+          [disabled]="!canSubmit()"
+          (click)="submit()"
+        >
+          @if (busy()) {
+            Povezivanje...
+          } @else {
+            Poveži
+          }
+        </button>
+      </div>
+    </form>
+  </div>
+</div>

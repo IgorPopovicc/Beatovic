@@ -104,7 +104,10 @@ export class CatalogApiService {
     if (onlyChildren) params = params.set('onlyChildren', 'true');
 
     const req$ = this.http
-      .get<RawApiCategoryValue[]>(`${this.baseUrl}/categories/${categoryId}/values`, { params })
+      .get<RawApiCategoryValue[]>(
+        `${this.baseUrl}/categories/${encodeURIComponent(categoryId)}/values`,
+        { params },
+      )
       .pipe(
         map((items) =>
           items
@@ -159,5 +162,62 @@ export class CatalogApiService {
         return this.getCategoryValues(id).pipe(map((values) => ({ categoryId: id, values })));
       }),
     );
+  }
+
+  // Variant attributes (VELICINA, BOJA, POL). Gender is an attribute, not a category:
+  // its IDs are not interchangeable with category IDs.
+  // These requests are anonymous, and the backend shapes sizes by role: the answer here is the
+  // customer one (one entry per size group, group ids). The cache must never hold an answer
+  // fetched with an administrator token, and admin forms must not read sizes through it.
+  private attributes$?: Observable<ApiCategory[]>;
+  private attributeValuesCache = new Map<string, Observable<ApiCategoryValue[]>>();
+
+  getAttributes(): Observable<ApiCategory[]> {
+    if (!this.attributes$) {
+      this.attributes$ = this.http.get<RawApiCategory[]>(`${this.baseUrl}/attributes`).pipe(
+        map((items) =>
+          items.map(normalizeCategory).filter((item): item is ApiCategory => item !== null),
+        ),
+        catchError((error) => {
+          this.attributes$ = undefined;
+          return throwError(() => error);
+        }),
+        shareReplay({ bufferSize: 1, refCount: false }),
+      );
+    }
+    return this.attributes$;
+  }
+
+  getAttributeIdByName(name: string): Observable<string | null> {
+    const target = name.trim().toUpperCase();
+    return this.getAttributes().pipe(
+      map((attributes) => attributes.find((a) => a.name?.toUpperCase() === target)?.id ?? null),
+    );
+  }
+
+  getAttributeValues(attributeId: string): Observable<ApiCategoryValue[]> {
+    const id = String(attributeId ?? '').trim();
+    if (!id) return of([]);
+
+    const existing = this.attributeValuesCache.get(id);
+    if (existing) return existing;
+
+    const req$ = this.http
+      .get<RawApiCategoryValue[]>(`${this.baseUrl}/attributes/${encodeURIComponent(id)}/values`)
+      .pipe(
+        map((items) =>
+          items
+            .map(normalizeCategoryValue)
+            .filter((item): item is ApiCategoryValue => item !== null),
+        ),
+        catchError((error) => {
+          this.attributeValuesCache.delete(id);
+          return throwError(() => error);
+        }),
+        shareReplay({ bufferSize: 1, refCount: false }),
+      );
+
+    this.attributeValuesCache.set(id, req$);
+    return req$;
   }
 }

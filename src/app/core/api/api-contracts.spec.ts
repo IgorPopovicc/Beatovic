@@ -7,6 +7,10 @@ import { AdminProductsApi } from '../admin-api/admin-products-api';
 import { AuthService } from '../auth/auth.service';
 import { CatalogApiService } from './catalog-api.sevice';
 import { OrdersApiService } from './orders-api.service';
+import { ProductsApiService } from './products-api.service';
+import { CartQuoteService } from '../cart/cart-quote.service';
+import { CartItem } from '../cart/cart.store';
+import { TurnstileTokenService } from '../security/turnstile-token.service';
 import { AdminNewsletterApi } from '../admin-api/admin-newsletter-api';
 import { AdminOrdersApi } from '../admin-api/admin-prders-api';
 import { AdminOrder } from '../admin-api/admin-orders.models';
@@ -196,5 +200,84 @@ describe('current OpenAPI contracts', () => {
     expect(request.request.method).toBe('PATCH');
     expect(request.request.body).toEqual(payload);
     request.flush({ updatedCount: 1, notFoundCount: 0, notFoundSkus: [] });
+  });
+
+  it('reads a grouped size from the public variant-details response without a token', () => {
+    let sizes: unknown;
+    TestBed.inject(ProductsApiService)
+      .getVariantSizes('variant-id')
+      .subscribe((value) => (sizes = value));
+
+    const request = http.expectOne('/api/products/variants/variant-id/details');
+    expect(request.request.method).toBe('GET');
+    expect(request.request.headers.has('Authorization')).toBeFalse();
+    request.flush({
+      id: 'variant-id',
+      productName: 'Test proizvod',
+      attributes: [
+        {
+          id: 'rep-id',
+          attributeId: 'size-attribute-id',
+          attributeName: 'VELICINA',
+          attributeValueId: 'size-value-id',
+          value: '41 1/3',
+          displayValue: '41 1/3',
+          quantity: 7,
+        },
+      ],
+    });
+
+    expect(sizes).toEqual([{ id: 'rep-id', label: '41 1/3', quantity: 7 }]);
+  });
+
+  it('emits null for the size lookup when the variant is gone', () => {
+    let sizes: unknown = 'not emitted';
+    TestBed.inject(ProductsApiService)
+      .getVariantSizes('variant-id')
+      .subscribe((value) => (sizes = value));
+
+    http
+      .expectOne('/api/products/variants/variant-id/details')
+      .flush('missing', { status: 404, statusText: 'Not Found' });
+
+    expect(sizes).toBeNull();
+  });
+
+  it('quotes each cart line by the assignment id taken from before the separator', () => {
+    TestBed.resetTestingModule();
+    TestBed.configureTestingModule({
+      providers: [
+        provideHttpClient(),
+        provideHttpClientTesting(),
+        provideZonelessChangeDetection(),
+        CartQuoteService,
+      ],
+    });
+    http = TestBed.inject(HttpTestingController);
+    TestBed.inject(TurnstileTokenService).setToken('checkout', 'turnstile-token');
+    const line: CartItem = {
+      id: 'rep-id::41 1/3',
+      name: 'Test proizvod',
+      size: '41 1/3',
+      unitPrice: { amount: 100, currency: 'BAM' },
+      qty: 2,
+      unavailable: false,
+    };
+
+    TestBed.inject(CartQuoteService).validateNow([line]).subscribe();
+
+    const request = http.expectOne('/api/orders/quote');
+    expect(request.request.body.orderItems).toEqual([
+      { sizeVariantAttributeId: 'rep-id', quantity: 2 },
+    ]);
+    request.flush({ subtotal: 200, discountAmount: 0, totalPrice: 200 });
+  });
+
+  it('encodes the category id in the category values path', () => {
+    TestBed.inject(CatalogApiService).getCategoryValues('a/b').subscribe();
+
+    const request = http.expectOne((req) => req.url.includes('a%2Fb') && req.url.endsWith('/values'));
+    expect(request.request.url).not.toContain('a/b');
+    request.flush([]);
   });
 });

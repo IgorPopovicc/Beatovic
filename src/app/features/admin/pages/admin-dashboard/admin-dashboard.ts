@@ -16,6 +16,7 @@ import { AdminNewsletterApi } from '../../../../core/admin-api/admin-newsletter-
 import { NewsletterSubscription } from '../../../../core/admin-api/admin-newsletter.models';
 import { AdminContactsApi } from '../../../../core/admin-api/admin-contacts-api';
 import { ContactMessage } from '../../../../core/admin-api/admin-contacts.models';
+import { parseApiDateTime } from '../../../../shared/utils/api-date';
 
 type KpiTone = 'default' | 'good' | 'warn' | 'danger';
 
@@ -799,11 +800,7 @@ export class AdminDashboard {
   }
 
   private parseDate(value: unknown): Date | null {
-    const raw = String(value ?? '').trim();
-    if (!raw) return null;
-    const d = new Date(raw);
-    if (Number.isNaN(d.getTime())) return null;
-    return d;
+    return parseApiDateTime(value);
   }
 
   private dateTimestamp(value: string | null | undefined): number {

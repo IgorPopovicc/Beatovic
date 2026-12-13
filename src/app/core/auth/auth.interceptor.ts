@@ -33,6 +33,9 @@ export const authInterceptor: HttpInterceptorFn = (req, next) => {
 
   const auth = inject(AuthService);
   const router = inject(Router);
+  // The token goes only to admin URLs and to requests a caller marked with Authorization.
+  // Shared storefront endpoints stay anonymous: the backend answers an administrator with
+  // original size records and everyone else with grouped sizes, on the same URL.
   const authenticatedRequest = isAdminApi(req.url) || req.headers.has('Authorization');
   if (!authenticatedRequest) return next(req);
 

@@ -1,4 +1,10 @@
-<div class="overlay" role="dialog" aria-modal="true" aria-label="Izmijeni model" (mousedown)="close()">
+<div
+  class="overlay"
+  role="dialog"
+  aria-modal="true"
+  aria-label="Izmijeni model"
+  (mousedown)="onOverlayMouseDown()"
+>
   <div class="modal" (mousedown)="$event.stopPropagation()" (click)="$event.stopPropagation()">
     <header class="head">
       <div class="title-wrap">
@@ -11,8 +17,8 @@
     <div class="body">
       @if (loading()) {
         <div class="state">Učitavanje...</div>
-      } @else if (error()) {
-        <div class="error">{{ error() }}</div>
+      } @else if (loadError()) {
+        <div class="error">{{ loadError() }}</div>
       } @else {
         <section class="cardish">
           <div class="section-title">Osnovno</div>
@@ -87,8 +93,24 @@
                 <label class="label">CIJENA</label>
                 <input class="input" type="number" formControlName="price" min="0" step="0.01" />
                 @if (form.controls.price.touched && form.controls.price.invalid) {
-                  <div class="field-err">Cijena je obavezna.</div>
+                  <div class="field-err">Unesite ispravnu cijenu (0 ili više).</div>
                 }
+              </div>
+
+              <div class="field">
+                <label class="label" for="variant-update-gender">POL</label>
+                <select
+                  id="variant-update-gender"
+                  class="input"
+                  (change)="selectedGenderValueId.set($any($event.target).value)"
+                >
+                  <option value="" [selected]="!selectedGenderValueId()" disabled>Izaberi pol</option>
+                  @for (o of genderOptions(); track o.id) {
+                    <option [value]="o.id" [selected]="selectedGenderValueId() === o.id">
+                      {{ o.displayValue || o.value }}
+                    </option>
+                  }
+                </select>
               </div>
 
               <div class="field dd-wrap" (click)="$event.stopPropagation()">
@@ -152,7 +174,7 @@
                 <label class="toggle">
                   <input type="checkbox" formControlName="isNew" />
                   <span class="pill"></span>
-                  <span class="t">isNew</span>
+                  <span class="t">Označi kao novo</span>
                 </label>
               </div>
 
@@ -161,7 +183,7 @@
                 <label class="toggle">
                   <input type="checkbox" formControlName="isOutlet" />
                   <span class="pill"></span>
-                  <span class="t">isOutlet</span>
+                  <span class="t">Označi kao outlet</span>
                 </label>
               </div>
 
@@ -203,7 +225,12 @@
                     aria-haspopup="listbox"
                     [disabled]="formLoading()"
                   >
-                    <span class="dd-text">{{ addSizePickedLabel() }}</span>
+                    <span class="dd-text">
+                      {{ addSizePickedLabel() }}
+                      @if (addSizePickedGroupHint(); as hint) {
+                        &ngsp;<span class="t size-group-badge">kupac vidi: {{ hint }}</span>
+                      }
+                    </span>
                     <span class="dd-caret" aria-hidden="true">▾</span>
                   </button>
 
@@ -213,18 +240,37 @@
                         @if (sizeOptions().length === 0) {
                           <div class="dd-empty">Nema veličina.</div>
                         } @else {
-                          @for (s of sizeOptions(); track s.id) {
-                            <button
-                              type="button"
-                              class="dd-opt"
-                              (click)="pickSizeToAdd(s.id)"
-                              [class.active]="selectedAddSizeValueId() === s.id"
-                            >
-                              <span class="dd-opt-main">{{ optionLabel(s) }}</span>
-                              @if (selectedAddSizeValueId() === s.id) {
-                                <span class="dd-opt-badge">✓</span>
+                          @for (s of sortedSizeOptions(); track s.id) {
+                            <div class="size-top dd-opt-row">
+                              <button
+                                type="button"
+                                class="dd-opt"
+                                (click)="pickSizeToAdd(s.id)"
+                                [class.active]="selectedAddSizeValueId() === s.id"
+                              >
+                                <span class="dd-opt-main">
+                                  <span class="size-original">{{ s.value }}</span>
+                                  @if (sizeGroupHint(s); as hint) {
+                                    &ngsp;<span class="t size-group-badge"
+                                      >kupac vidi: {{ hint }}</span
+                                    >
+                                  }
+                                </span>
+                                @if (selectedAddSizeValueId() === s.id) {
+                                  <span class="dd-opt-badge">✓</span>
+                                }
+                              </button>
+
+                              @if (isSizeLinkable(s)) {
+                                <button
+                                  type="button"
+                                  class="mini ghost size-link-btn"
+                                  (click)="openSizeLink(s); $event.stopPropagation()"
+                                >
+                                  Poveži
+                                </button>
                               }
-                            </button>
+                            </div>
                           }
                         }
                       </div>
@@ -252,16 +298,19 @@
               </div>
 
               <div class="sizes-grid">
-                @for (entry of selectedSizes() | keyvalue; track entry.key) {
+                @for (size of chosenSizes(); track size.valueId) {
                   <div class="size-item">
                     <div class="size-top">
                       <div class="lbl">
-                        Veličina: <strong>{{ entry.value.value }}</strong>
+                        Veličina: <strong>{{ size.original }}</strong>
+                        @if (size.groupHint; as hint) {
+                          &ngsp;<span class="t size-group-badge">kupac vidi: {{ hint }}</span>
+                        }
                       </div>
                       <button
                         type="button"
                         class="rm-size"
-                        (click)="removeSize(entry.key)"
+                        (click)="removeSize(size.valueId)"
                         aria-label="Ukloni"
                       >
                         ✕
@@ -273,13 +322,21 @@
                       type="number"
                       min="0"
                       step="1"
-                      [value]="entry.value.qty"
-                      (input)="setSizeQty(entry.key, $any($event.target).value)"
+                      [value]="size.qty"
+                      (input)="setSizeQty(size.valueId, $any($event.target).value)"
                       aria-label="Količina"
                     />
                   </div>
                 }
               </div>
+
+              @for (note of equivalentSizeNotes(); track note.key) {
+                <div class="hint size-equivalent-note" role="status">{{ note.text }}</div>
+              }
+
+              @if (sizeReloadError(); as reloadError) {
+                <div class="field-err" role="alert">{{ reloadError }}</div>
+              }
 
               @if (sizesInvalid()) {
                 <div class="field-err">
@@ -400,8 +457,8 @@
               }
             </div>
 
-            @if (error()) {
-              <div class="error">{{ error() }}</div>
+            @if (submitError()) {
+              <div class="error" role="alert">{{ submitError() }}</div>
             }
 
             <footer class="actions">
@@ -422,3 +479,23 @@
     </div>
   </div>
 </div>
+
+<app-confirm-dialog
+  [open]="sizeChangeConfirmOpen()"
+  [title]="'Izmjena dodjele veličina'"
+  [message]="sizeChangeConfirmMessage()"
+  confirmText="Sačuvaj izmjene"
+  cancelText="Odustani"
+  variant="danger"
+  (confirm)="confirmSizeChange()"
+  (cancel)="cancelSizeChange()"
+/>
+
+@if (linkTarget(); as target) {
+  <app-admin-size-group-link
+    [value]="target"
+    [options]="sizeOptions()"
+    (linked)="onSizeLinked()"
+    (closed)="closeSizeLink()"
+  />
+}

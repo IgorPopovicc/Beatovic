@@ -1,7 +1,7 @@
 <section class="cart" aria-label="Korpa">
   <div class="cart-header">
     @if (count() > 0) {
-      <div class="muted">{{ count() }} stavki</div>
+      <div class="muted">{{ itemsLabel() }}</div>
     }
   </div>
 
@@ -59,7 +59,7 @@
         </p>
         <div class="table-body">
           @for (it of items(); track it.id) {
-            <div class="row">
+            <div class="row" [class.unavailable]="it.unavailable">
               <div class="product">
                 <div class="thumb">
                   <app-product-image
@@ -77,9 +77,19 @@
                   }
                   <div class="name">{{ it.name }}</div>
                   @if (it.size) {
-                    <div class="muted">Veličina {{ it.size }}</div>
+                    <div class="muted">Veličina {{ sizeLabel(it.size) }}</div>
                   }
-
+                  @if (it.unavailable) {
+                    <div class="stock-warning" role="status">
+                      <span aria-hidden="true">!</span>
+                      <span>Ova veličina više nije dostupna. Uklonite stavku iz korpe.</span>
+                    </div>
+                  } @else if (it.maxQty != null && it.qty > it.maxQty) {
+                    <div class="stock-warning" role="status">
+                      <span aria-hidden="true">!</span>
+                      <span>Na stanju: {{ it.maxQty }}. Smanjite količinu.</span>
+                    </div>
+                  }
                 </div>
               </div>
 
@@ -170,8 +180,12 @@
         @if (quoteService.quote()) {
         <div class="free-ship">
           <div class="free-title">
-            Za besplatnu dostavu nedostaje samo
-            <strong>{{ toFree().amount | number: '1.2-2' }} {{ currencyLabel(toFree().currency) }}</strong>
+            @if (toFree().amount > 0) {
+              Za besplatnu dostavu nedostaje samo
+              <strong>{{ toFree().amount | number: '1.2-2' }} {{ currencyLabel(toFree().currency) }}</strong>
+            } @else {
+              <strong>Ostvarili ste besplatnu dostavu.</strong>
+            }
           </div>
 
           <div class="progress">

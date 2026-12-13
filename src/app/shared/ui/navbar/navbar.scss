@@ -17,6 +17,12 @@
   will-change: opacity;
 }
 
+/* The drawer and the search panel live inside the header, so the header has to rise above
+   page-level panels (product filters, toast) while one of them is open. */
+.nav-wrap.nav-raised {
+  z-index: 1300;
+}
+
 .nav-wrap.nav-hidden {
   opacity: 0;
   visibility: hidden;
@@ -295,6 +301,15 @@
   overflow: hidden;
 }
 
+/* `hidden` still lets the browser scroll the box; `clip` does not. The submenu waits off to the
+   side, so a scrolled box would show it shifted. */
+@supports (overflow: clip) {
+  .mobile-menu,
+  .drawer-panels {
+    overflow: clip;
+  }
+}
+
 .menu-col {
   position: absolute;
   inset: 0;
@@ -368,8 +383,6 @@
 }
 
 .submenu-list {
-  display: flex;
-  flex-direction: column;
   padding: 10px 14px;
   overflow-y: auto;
   overscroll-behavior: contain;

@@ -9,6 +9,7 @@ import { normalizeCurrencyCode } from '../../shared/utils/currency';
 import { Variant } from '../../core/api/catalog.models';
 import { hasProductStock } from '../../core/api/product-stock';
 import { ProductCard } from '../../shared/ui/product-card/product-card';
+import { buildProductSizes } from '../../core/api/product-sizes';
 
 export type ProductDetailsResolved = ProductDetailsModel & {
   sizeQtyMap: Record<string, number>;
@@ -70,35 +71,14 @@ function buildSizeMaps(dto: Variant): {
 } {
   const sizeQtyMap: Record<string, number> = {};
   const sizeAttrElementIdMap: Record<string, string> = {};
-  const attributes = Array.isArray(dto?.attributes) ? dto.attributes : [];
+  const options = buildProductSizes(dto);
 
-  for (const attr of attributes) {
-    if (normalizeKey(attr?.attributeName) !== 'VELICINA') continue;
-
-    const sizeValue = normalize(attr?.displayValue ?? attr?.value);
-    if (!sizeValue) continue;
-
-    sizeQtyMap[sizeValue] = Number(attr?.quantity ?? 0);
-    const attributeElementId = normalize(attr?.id);
-    if (attributeElementId) {
-      sizeAttrElementIdMap[sizeValue] = attributeElementId;
-    }
+  for (const option of options) {
+    sizeQtyMap[option.label] = option.quantity;
+    if (option.id) sizeAttrElementIdMap[option.label] = option.id;
   }
 
-  const smartSizeCompare = (a: string, b: string): number => {
-    const na = Number(a);
-    const nb = Number(b);
-    const aNum = !Number.isNaN(na);
-    const bNum = !Number.isNaN(nb);
-
-    if (aNum && bNum) return na - nb;
-    if (aNum) return -1;
-    if (bNum) return 1;
-    return a.localeCompare(b);
-  };
-
-  const sizes = Object.keys(sizeQtyMap).sort(smartSizeCompare);
-  return { sizeQtyMap, sizeAttrElementIdMap, sizes };
+  return { sizeQtyMap, sizeAttrElementIdMap, sizes: options.map((option) => option.label) };
 }
 
 function buildGallery(dto: Variant, productName: string): ProductDetailsModel['gallery'] {

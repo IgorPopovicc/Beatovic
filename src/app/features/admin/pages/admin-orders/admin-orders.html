@@ -255,13 +255,16 @@
                 }
 
                 <div class="items">
-                  @for (i of o.items; track trackByItemSku($index, i)) {
+                  @for (i of sortedItems(o); track trackByItemSku($index, i)) {
                     <div class="item">
                       <div class="it-left">
                         <div class="it-name" [attr.title]="i.productName">{{ i.productName }}</div>
                         <div class="it-meta">
                           SKU: <span>{{ i.productSku }}</span> · Veličina:
                           <span>{{ i.sizeVariantAttributeValue }}</span>
+                          @if (sizeGroupHint(i); as groupLabel) {
+                            <span class="it-size-hint"> (kupac vidi: {{ groupLabel }})</span>
+                          }
                         </div>
                       </div>
 
@@ -291,6 +294,10 @@
                 </div>
 
                 @if (canEditOrder(o)) {
+                  <div class="dline items-note">
+                    Količina je nova ukupna količina tog zapisa veličine. Povećanje zavisi samo od
+                    zalihe tog zapisa.
+                  </div>
                   <div class="item-actions">
                     <button
                       type="button"

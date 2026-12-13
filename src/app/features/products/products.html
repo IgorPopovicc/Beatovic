@@ -23,8 +23,8 @@
         <option value="preporucujemo">Preporučujemo</option>
         <option value="naziv_az">Naziv A–Z</option>
         <option value="naziv_za">Naziv Z–A</option>
-        <option value="cijena_rastuce">Cena rastuće</option>
-        <option value="cijena_opadajuce">Cena opadajuće</option>
+        <option value="cijena_rastuce">Cijena rastuće</option>
+        <option value="cijena_opadajuce">Cijena opadajuće</option>
       </select>
     </div>
   </div>
@@ -74,18 +74,6 @@
         }
 
         <div class="filter-block">
-          <div class="filter-title">Dostupno</div>
-          <label class="check">
-            <input
-              type="checkbox"
-              [checked]="onlyInStock()"
-              (change)="setInStock($any($event.target).checked)"
-            />
-            <span>Na stanju</span>
-          </label>
-        </div>
-
-        <div class="filter-block">
           <div class="filter-title">Na popustu</div>
           <label class="check">
             <input
@@ -116,12 +104,13 @@
           <div class="filter-title">Veličina</div>
 
           <div class="sizes">
-            @for (s of availableSizes(); track s.id) {
+            @for (s of availableSizes(); track s.label) {
               <button
                 type="button"
                 class="size-pill"
                 [class.active]="s.selected"
-                (click)="toggleSize(s.id)"
+                [attr.aria-pressed]="s.selected"
+                (click)="toggleSize(s)"
               >
                 {{ s.label }}
               </button>
@@ -226,8 +215,8 @@
             <option value="preporucujemo">Preporučujemo</option>
             <option value="naziv_az">Naziv A–Z</option>
             <option value="naziv_za">Naziv Z–A</option>
-            <option value="cijena_rastuce">Cena rastuće</option>
-            <option value="cijena_opadajuce">Cena opadajuće</option>
+            <option value="cijena_rastuce">Cijena rastuće</option>
+            <option value="cijena_opadajuce">Cijena opadajuće</option>
           </select>
         </div>
       </div>

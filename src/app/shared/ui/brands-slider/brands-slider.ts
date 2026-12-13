@@ -1,6 +1,6 @@
 import { Component, DestroyRef, inject, input, OnInit, signal } from '@angular/core';
 import { takeUntilDestroyed } from '@angular/core/rxjs-interop';
-import { RouterLink } from '@angular/router';
+import { Params, RouterLink } from '@angular/router';
 import { CatalogApiService } from '../../../core/api/catalog-api.sevice';
 
 @Component({
@@ -13,7 +13,7 @@ export class BrandsSlider implements OnInit {
   private readonly catalogApi = inject(CatalogApiService);
   private readonly destroyRef = inject(DestroyRef);
 
-  readonly brands = signal<Array<{ id: string; name: string }>>([]);
+  readonly brands = signal<Array<{ id: string; name: string; queryParams: Params }>>([]);
   readonly loading = signal(true);
   readonly error = signal<string | null>(null);
   readonly layout = input<'marquee' | 'grid'>('marquee');
@@ -24,18 +24,27 @@ export class BrandsSlider implements OnInit {
       .pipe(takeUntilDestroyed(this.destroyRef))
       .subscribe({
         next: (result) => {
-          const seen = new Set<string>();
-          const brands = (result?.values ?? [])
-            .map((value) => ({
-              id: value.id,
-              name: String(value.displayValue ?? value.value ?? '').trim(),
-            }))
-            .filter((brand) => {
-              const key = brand.name.toLocaleUpperCase('bs-BA');
-              if (!brand.name || seen.has(key)) return false;
-              seen.add(key);
-              return true;
-            });
+          const categoryId = result?.categoryId ?? '';
+          // Brand values that share a name are shown once and their ids travel together.
+          const byName = new Map<string, { id: string; name: string; ids: string[] }>();
+          for (const value of result?.values ?? []) {
+            const name = String(value.displayValue ?? value.value ?? '').trim();
+            if (!name) continue;
+
+            const key = name.toLocaleUpperCase('bs-BA');
+            const existing = byName.get(key);
+            if (existing) existing.ids.push(value.id);
+            else byName.set(key, { id: value.id, name, ids: [value.id] });
+          }
+
+          // The product search matches text against name, SKU and description only, never the
+          // brand. A brand is the BREND category value, so the link pins that value the same way
+          // the navigation does for its brand and sport entries.
+          const brands = [...byName.values()].map(({ id, name, ids }) => ({
+            id,
+            name,
+            queryParams: { icf: JSON.stringify({ [categoryId]: ids }) },
+          }));
           this.brands.set(brands);
           this.error.set(result ? null : 'Kategorija brendova nije dostupna.');
           this.loading.set(false);

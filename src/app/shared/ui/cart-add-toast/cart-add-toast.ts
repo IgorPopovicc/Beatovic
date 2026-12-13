@@ -3,6 +3,7 @@ import { Component, OnDestroy, computed, effect, inject, signal } from '@angular
 import { RouterLink } from '@angular/router';
 
 import { CartStore } from '../../../core/cart/cart.store';
+import { formatSizeLabel } from '../../utils/size-label';
 import { AppNotice, AppNoticeService } from '../../../core/system/app-notice.service';
 
 const AUTO_CLOSE_MS = 3000;
@@ -96,7 +97,7 @@ export class CartAddToastComponent implements OnDestroy {
   private buildSubtitle(name: string, size: string | null): string {
     const trimmedName = String(name ?? '').trim();
     const safeName = trimmedName || 'Izabrani proizvod';
-    if (size) return `${safeName}, veličina ${size}`;
+    if (size) return `${safeName}, veličina ${formatSizeLabel(size)}`;
     return safeName;
   }
 

@@ -7,11 +7,7 @@
     @if (layout() === 'grid') {
       <nav class="logos__grid" aria-label="Izaberite brend">
         @for (brand of brands(); track brand.id) {
-          <a
-            class="brand-link"
-            routerLink="/catalog/muskarci/obuca"
-            [queryParams]="{ q: brand.name }"
-          >
+          <a class="brand-link" routerLink="/products" [queryParams]="brand.queryParams">
             {{ brand.name }}
           </a>
         }
@@ -20,18 +16,22 @@
       <div class="logos__marquee">
         <div class="marquee__logos">
           @for (brand of brands(); track brand.id) {
-            <a
-              class="brand-link"
-              routerLink="/catalog/muskarci/obuca"
-              [queryParams]="{ q: brand.name }"
-            >
+            <a class="brand-link" routerLink="/products" [queryParams]="brand.queryParams">
               {{ brand.name }}
             </a>
           }
         </div>
+        <!-- Second copy for the endless loop: clickable like the first, hidden from assistive tech. -->
         <div class="marquee__logos" aria-hidden="true">
           @for (brand of brands(); track brand.id) {
-            <span class="brand-link">{{ brand.name }}</span>
+            <a
+              class="brand-link"
+              routerLink="/products"
+              [queryParams]="brand.queryParams"
+              tabindex="-1"
+            >
+              {{ brand.name }}
+            </a>
           }
         </div>
       </div>

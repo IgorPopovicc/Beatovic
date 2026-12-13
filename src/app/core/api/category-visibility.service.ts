@@ -14,7 +14,8 @@ export type VisibleCategoryValue = ApiCategoryValue & {
 export interface ContextualCategoryChildrenRequest {
   categoryId: string;
   parentCategoryValueId: string;
-  genderCategoryId?: string;
+  /** ID of the POL variant attribute (gender is an attribute, not a category). */
+  genderAttributeId?: string;
   genderValueId?: string;
   hasActiveStock?: boolean | null;
 }
@@ -30,7 +31,7 @@ export class CategoryVisibilityService {
   ): Observable<VisibleCategoryValue[]> {
     const categoryId = String(request.categoryId ?? '').trim();
     const parentCategoryValueId = String(request.parentCategoryValueId ?? '').trim();
-    const genderCategoryId = String(request.genderCategoryId ?? '').trim();
+    const genderAttributeId = String(request.genderAttributeId ?? '').trim();
     const genderValueId = String(request.genderValueId ?? '').trim();
 
     if (!categoryId || !parentCategoryValueId) {
@@ -41,7 +42,7 @@ export class CategoryVisibilityService {
     const cacheKey = [
       categoryId,
       parentCategoryValueId,
-      genderCategoryId || 'all-genders',
+      genderAttributeId || 'all-genders',
       genderValueId || 'all-genders',
       stockKey,
     ].join('|');
@@ -57,8 +58,8 @@ export class CategoryVisibilityService {
       sortOrder: 'ASC',
     };
 
-    if (genderCategoryId && genderValueId) {
-      searchRequest.initialCategoryFilters = { [genderCategoryId]: [genderValueId] };
+    if (genderAttributeId && genderValueId) {
+      searchRequest.initialAttributeFilters = { [genderAttributeId]: [genderValueId] };
     }
     if (request.hasActiveStock === true) {
       searchRequest.hasActiveStock = true;
